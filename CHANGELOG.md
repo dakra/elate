@@ -25,6 +25,8 @@ Fixes from testing a macOS (NS) Emacs build with GUI sessions.
   how to repair the binary.
 - `signal` names the right signal for macOS crash reports outside the
   SIGNAL namespace, e.g. `SIGKILL (Code Signature Invalid)`.
+- `session.json` is replaced in one step, so a command that reads it while
+  another one writes it no longer fails with "corrupt session registry".
 
 ## 0.17.0
 

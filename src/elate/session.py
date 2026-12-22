@@ -196,9 +196,12 @@ class Session:
     # -- registry ---------------------------------------------------------
 
     def save(self) -> None:
-        self.registry_path.write_text(
+        # Replaced in one step: other elate processes read it at any time.
+        tmp = self.dir / f"session.json.{secrets.token_hex(4)}"
+        tmp.write_text(
             json.dumps(dataclasses.asdict(self), indent=2) + "\n", encoding="utf-8"
         )
+        os.replace(tmp, self.registry_path)
 
     # -- liveness ---------------------------------------------------------
 

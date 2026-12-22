@@ -23,6 +23,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 from typing import Iterator
@@ -159,6 +160,31 @@ def test_exit_reason_explains_an_invalid_signature(
     monkeypatch.setattr(S, "crash_enrichment", lambda sess: enrich)
     monkeypatch.setattr(S.sys, "platform", "darwin")
     assert ("invalid code signature" in S._exit_reason(None, -9)) is explained
+
+
+def test_session_registry_is_readable_while_it_is_written(
+        elate_home: Path) -> None:
+    sess = S.Session(name="reg", session_dir=str(S.sessions_root() / "reg"),
+                     emacs="emacs", emacsclient="emacsclient", config="bare",
+                     cols=80, rows=24, created_at=0.0)
+    sess.dir.mkdir(parents=True)
+    sess.save()
+    done = threading.Event()
+
+    def write() -> None:
+        while not done.is_set():
+            sess.save()
+
+    writer = threading.Thread(target=write)
+    writer.start()
+    try:
+        deadline = time.monotonic() + 1.0
+        while time.monotonic() < deadline:
+            assert S.load_session("reg").name == "reg"
+    finally:
+        done.set()
+        writer.join()
+    assert [p.name for p in sess.dir.iterdir()] == ["session.json"]
 
 
 # ---------------------------------------------------------------------------
