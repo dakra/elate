@@ -524,11 +524,20 @@ resize it — overriding `--size`/`resize` and interrupting your own layout.
 elate does **not** touch your WM config; instead it makes the frame easy to
 exempt:
 
-- Every GUI frame is titled **`elate:<session>`**, so you can match just
-  elate's windows (not your normal Emacs).
+- Every top-level GUI frame is titled **`elate:<session>`** from the moment
+  it is created, so you can match just elate's windows (not your normal
+  Emacs). A `name` or `title` passed to `make-frame` wins.
 - When elate detects the frame ended up a different size than requested, it
   adds a `wm_warning` to the `start`/`resize` result (and prints it on a
   terminal) so the cause is obvious.
+- When nothing the frame draws can reach a screen -- it is on a hidden
+  workspace or another Space, iconified, or the Mac is locked --
+  `start` and `info` carry a `visibility_warning`: animations and frame
+  timings may then record nothing, without an error. `screen.on_screen` in
+  `info` is the fraction of the frame that lies on a monitor. A frame
+  merely covered by other windows is not detected, and a window manager may
+  move the frame after `start` returned: check `info` right before you
+  measure.
 
 Add a float rule for elate's windows to your WM config. AeroSpace
 (`~/.config/aerospace/aerospace.toml`):

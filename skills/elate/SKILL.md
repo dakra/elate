@@ -5,7 +5,7 @@
 # skill files change (tests/skill_content_version.txt pins this); `elate
 # start` compares it against installed copies to nudge about staleness.
 name: elate
-version: 0.17.0
+version: 0.18.0
 description: Spawns sandboxed Emacs sessions (terminal or GUI) and drives them
   with keys, mouse, and elisp to test Emacs Lisp interactively - run ERT tests
   in a live session, inspect faces/overlays/popups structurally, lint, profile,
@@ -142,6 +142,7 @@ Details for all of these: INPUT.md and INSPECT.md.
 | images, fringes, fonts, child frames: real pixels | `--ui gui`, `screenshot --window/--region`, `pixel` | GUI.md |
 | code opens a context menu or dialog | `menu`, `menu choose ITEM`, `menu dismiss` | GUI.md |
 | GUI frames get in the user's way | `start --monitor N --position X,Y --background` | GUI.md |
+| animations or frame timings record nothing | `visibility_warning` and `screen.on_screen` in `info` | GUI.md |
 | drag-and-drop from outside, the real pointer | `dnd drop`, `pointer warp/query`, `window-info` | GUI.md |
 | reusable startup code, shell rc fixtures | `--eval-file`, `--profile`, `--home-seed` | SESSIONS.md |
 | other agents' sessions on this machine, leftovers | `list --mine`, `creator_state`, `ps`, `--ttl`, `purge` | SESSIONS.md |

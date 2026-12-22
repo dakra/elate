@@ -114,6 +114,7 @@ its own handlers."
   (advice-add 'x-popup-dialog :around #'elate--intercept-x-popup-dialog)
   (advice-add 'yes-or-no-p :around #'elate--intercept-yes-or-no-p)
   (advice-add 'message-box :around #'elate--intercept-message-box)
+  (advice-add 'make-frame :around #'elate--title-new-frame)
   (elate--route-menu-keys)
   (server-start))
 
@@ -3714,7 +3715,35 @@ when WITH-TEXT is nil (the cheap \"are there popups?\" probe used by
   "Capture currently visible popups, with their text."
   (list :popups (vconcat (elate--popups t))))
 
-;;;; Frame placement and display facts
+;;;; Frame titles, placement and display facts
+
+(defun elate--title-new-frame (make-frame &optional parameters)
+  "Call MAKE-FRAME on PARAMETERS, titling a top-level GUI frame at once.
+`frame-title-format' only applies at the next redisplay, which is too
+late for a window manager rule that matches the title of a new window.
+Child frames and frames given a name or title are left alone."
+  (let ((given (append parameters default-frame-alist
+                       (alist-get window-system
+                                  window-system-default-frame-alist))))
+    (if (or (not (display-graphic-p))
+            (alist-get 'parent-frame given)
+            (alist-get 'name given)
+            (alist-get 'title given))
+        (funcall make-frame parameters)
+      ;; Not `name': that also sets `x-resource-name'.
+      (let* ((title (concat "elate:" (file-name-nondirectory
+                                      (directory-file-name elate-session-dir))))
+             (frame (funcall make-frame `((title . ,title) ,@parameters))))
+        (run-with-timer 0 nil #'elate--release-frame-title frame title)
+        frame))))
+
+(defun elate--release-frame-title (frame title)
+  "Let `frame-title-format' title FRAME, if it still has the title TITLE.
+The redisplay computes the name that shows once TITLE is cleared."
+  (when (and (frame-live-p frame)
+             (equal (frame-parameter frame 'title) title))
+    (redisplay t)
+    (set-frame-parameter frame 'title nil)))
 
 (defun elate--find-monitor (monitor)
   "The `display-monitor-attributes-list' entry named by MONITOR.
@@ -3756,9 +3785,25 @@ instead of moving after it is shown."
                         (cons 'top (list '+ (+ (nth 1 area) (or y 0)))))
                   initial-frame-alist))))
 
+(defun elate--frame-on-screen (frame)
+  "The fraction (0.0 to 1.0) of FRAME's area that lies on a monitor."
+  (pcase-let ((`(,left ,top ,right ,bottom) (frame-edges frame 'outer-edges))
+              (shown 0))
+    (dolist (monitor (display-monitor-attributes-list frame))
+      (pcase-let ((`(,x ,y ,w ,h) (alist-get 'geometry monitor)))
+        (setq shown (+ shown (* (max 0 (- (min right (+ x w)) (max left x)))
+                                (max 0 (- (min bottom (+ y h)) (max top y))))))))
+    ;; Mirrored monitors overlap.
+    (min 1.0 (/ (float shown) (max 1 (* (- right left) (- bottom top)))))))
+
 (defun elate--rpc-display-info ()
-  "The selected frame's monitor and scale factor."
-  (let ((frame (selected-frame)))
+  "The selected frame's monitor and scale factor, and its visibility.
+The visibility is that of its top-level frame: a child frame's edges are
+relative to its parent on some window systems."
+  (let* ((frame (selected-frame))
+         (top frame))
+    (while (frame-parent top)
+      (setq top (frame-parent top)))
     (if (not (display-graphic-p frame))
         (list :graphic :false)
       (list :graphic t
@@ -3769,6 +3814,8 @@ instead of moving after it is shown."
                             1.0)
             :position (let ((pos (frame-position frame)))
                         (vector (car pos) (cdr pos)))
+            :visible (elate--jbool (eq (frame-visible-p top) t))
+            :on-screen (/ (round (elate--frame-on-screen top) 0.001) 1000.0)
             :monitors (vconcat
                        (mapcar (lambda (m)
                                  (list :name (elate--jnull (alist-get 'name m))

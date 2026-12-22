@@ -15,6 +15,7 @@ session, auto-name, stop --all).
 
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import shutil
@@ -30,7 +31,7 @@ import pytest
 
 from elate import cli, gui
 from elate import session as S
-from elate.errors import SessionExists
+from elate.errors import ElateError, SessionExists
 
 HAVE_DEPS = bool(
     shutil.which("emacs") and shutil.which("tmux")
@@ -118,6 +119,46 @@ def test_reap_group_start_time_filter_spares_old_pgid() -> None:
             proc.wait(timeout=2)
         except Exception:
             pass
+
+
+# ---------------------------------------------------------------------------
+# Why a GUI Emacs died during startup (no Emacs required: a script stands in)
+
+@pytest.mark.skipif(not shutil.which("emacsclient"),
+                    reason="emacsclient is required")
+def test_gui_start_names_the_signal(elate_home: Path) -> None:
+    launcher = elate_home / "emacs"
+    launcher.write_text("#!/bin/sh\nkill -9 $$\n", encoding="utf-8")
+    launcher.chmod(0o755)
+    with pytest.raises(ElateError, match=r"during startup \(SIGKILL"):
+        S.start_session("k9", ui="gui", emacs=str(launcher))
+
+
+@pytest.mark.parametrize("returncode,enrich,expected", [
+    (3, {}, " (exit status 3)"),
+    (255, {}, " (exit status 255)"),
+    (-11, {}, " (SIGSEGV)"),
+    (134, {}, " (SIGABRT)"),  # a launcher script reporting its child
+    (-6, {"signal": "SIGABRT", "crash_report": "/r.ips"},
+     " (SIGABRT); crash report: /r.ips"),
+])
+def test_exit_reason(monkeypatch: pytest.MonkeyPatch, returncode: int,
+                     enrich: dict[str, str], expected: str) -> None:
+    monkeypatch.setattr(S, "crash_enrichment", lambda sess: enrich)
+    assert S._exit_reason(None, returncode) == expected
+
+
+@pytest.mark.parametrize("enrich,explained", [
+    ({}, True),
+    ({"signal": "SIGKILL (Code Signature Invalid)", "crash_report": "/r"}, True),
+    ({"signal": "SIGKILL", "crash_report": "/r"}, False),
+])
+def test_exit_reason_explains_an_invalid_signature(
+        monkeypatch: pytest.MonkeyPatch, enrich: dict[str, str],
+        explained: bool) -> None:
+    monkeypatch.setattr(S, "crash_enrichment", lambda sess: enrich)
+    monkeypatch.setattr(S.sys, "platform", "darwin")
+    assert ("invalid code signature" in S._exit_reason(None, -9)) is explained
 
 
 # ---------------------------------------------------------------------------
@@ -294,3 +335,30 @@ def test_stop_all_clears_running_sessions(
     finally:
         _stop_quietly(a)
         _stop_quietly(b)
+
+
+@pytestmark_live
+def test_start_with_emacs_lisp_newer_than_its_elc(elate_home: Path) -> None:
+    """An Emacs.app copied without timestamps: .el.gz newer than .elc."""
+    lisp = elate_home / "lisp"
+    lisp.mkdir()
+    for lib in ("jka-compr", "server"):
+        elc = subprocess.run(
+            ["emacs", "-Q", "--batch", "--eval",
+             f'(princ (locate-library "{lib}.elc"))'],
+            capture_output=True, text=True, check=True).stdout
+        source = Path(elc).with_suffix(".el")
+        packed = source.with_name(source.name + ".gz")
+        data = (gzip.compress(source.read_bytes()) if source.is_file()
+                else packed.read_bytes())
+        shutil.copy(elc, lisp)
+        os.utime(lisp / f"{lib}.elc", (1, 1))
+        (lisp / f"{lib}.el.gz").write_bytes(data)
+    name = f"gz{os.getpid()}"
+    # The trailing colon keeps Emacs's own load-path behind the copies.
+    sess = S.start_session(name, env={"EMACSLOADPATH": f"{lisp}:"})
+    try:
+        assert sess.init_error() is None
+        assert S.session_info(name)["in_debugger"] is False
+    finally:
+        _stop_quietly(name)

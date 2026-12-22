@@ -47,12 +47,21 @@ uvx elate info g                       # screen: monitor, scale_factor, monitors
   listing the monitors.
 - `--background` (or `ELATE_GUI_BACKGROUND=1` for a whole matrix) hands
   the focus back to the app that had it once the frame is up (macOS). A
-  tiling window manager may still move the frame; every frame is titled
-  `elate:<session>`, so a window-manager rule matching that title can
+  tiling window manager may still move the frame; every top-level frame is
+  titled `elate:<session>` when it is created (unless `make-frame` gets a
+  `name` or `title`), so a window-manager rule matching that title can
   keep elate frames floating or on a workspace of their own. The frame is
   briefly shown before the focus returns; to keep frames off your screen
   entirely, put them on another monitor (`--monitor`), or on Linux use
   `--headless`.
+- `visibility_warning` in the `start`/`info` result: nothing the frame
+  draws reaches a screen (hidden workspace, another Space, iconified,
+  locked Mac). Screenshots of a hidden workspace still work, but
+  animations and frame timings may record nothing -- move the frame to a
+  visible workspace before measuring them. A window manager may move the
+  frame after `start` returned, so check `info` right before measuring.
+  `info`'s `screen.on_screen` is the fraction of the frame on a monitor; a
+  frame merely covered by other windows is not detected.
 - `matrix` runs GUI combos one at a time unless `--parallel-gui`.
 
 ## Region, window, and pixel checks

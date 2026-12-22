@@ -12,13 +12,14 @@ import secrets
 import shlex
 import shutil
 import signal
+import sys
 import time
 import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
 
-from . import gui, procs, sandbox
+from . import gui, procs, sandbox, screenshot
 from .errors import (
     ElateError,
     EvalTimeout,
@@ -789,7 +790,29 @@ def _boot_tty(sess: Session, emacs_args: list[str], tmux_conf: Path) -> None:
     sess.emacs_version = info.get("version")
 
 
+def _exit_reason(sess: Session, returncode: int) -> str:
+    """Why a GUI Emacs that exited during startup died, as message text."""
+    from . import crash
+
+    enrich = crash_enrichment(sess)
+    report = enrich.get("crash_report")
+    sig = enrich.get("signal") or crash.exit_signal(returncode)
+    text = f" ({sig or f'exit status {returncode}'})"
+    if report:
+        text += f"; crash report: {report}"
+    # Without a report nothing tells this cause of a SIGKILL from others.
+    if sys.platform == "darwin" and sig and (
+            "Code Signature" in sig or (sig == "SIGKILL" and not report)):
+        text += (
+            "\nIf the binary was overwritten in place while an old process "
+            "still ran it, macOS kills every new launch for an invalid code "
+            "signature: stop that process, delete the binary and install it "
+            "again")
+    return text
+
+
 def _boot_gui(sess: Session, emacs_args: list[str]) -> None:
+    proc = None
     try:
         if sess.headless:
             # Size the virtual screen to the requested frame (generous
@@ -840,13 +863,16 @@ def _boot_gui(sess: Session, emacs_args: list[str]) -> None:
         sess.status = "failed"
         sess.save()
         crash = gui.log_tail(sess.gui_log_path)
-        sess.log("start-failed", error=str(exc), crash=crash)
+        error = str(exc)
+        if proc is not None and proc.returncode:
+            error += _exit_reason(sess, proc.returncode)
+        sess.log("start-failed", error=error, crash=crash)
         gui.terminate_pid(sess.emacs_pid, identity=sess.emacs_identity,
                           comm_hint="emacs")
         gui.terminate_pid(sess.xvfb_pid, identity=sess.xvfb_identity,
                           comm_hint="xvfb")
         raise ElateError(
-            f"session {sess.name!r} failed to start: {exc}\n"
+            f"session {sess.name!r} failed to start: {error}\n"
             f"GUI process log tail:\n{crash}"
         ) from None
 
@@ -1400,6 +1426,9 @@ def session_info(name: str) -> dict[str, Any]:
         info["orphans"] = orphans
     info["processes"] = [p.as_dict()
                          for p in session_processes(sess, table=table)]
+    hidden = _visibility_warning(sess, info.get("screen"))
+    if hidden:
+        info["visibility_warning"] = hidden
     return info
 
 
@@ -1449,6 +1478,30 @@ def _display_info(sess: Session) -> dict[str, Any] | None:
     except (EvalTimeout, TransportError, RpcError):
         return None
     return {k.replace("-", "_"): v for k, v in data.items()}
+
+
+def _visibility_warning(sess: Session,
+                        screen: dict[str, Any] | None) -> str | None:
+    """A warning when nothing SESS's GUI frame draws reaches a screen.
+
+    SCREEN is `_display_info`. A frame merely covered by other windows is
+    not detected.
+    """
+    # A TTY frame, or the agent of a session an older elate started.
+    if not screen or "on_screen" not in screen:
+        return None
+    if not screen["visible"]:
+        why = "it is iconified or invisible"
+    elif screen["on_screen"] < 0.05:
+        # Emacs and macOS both still call such a frame visible.
+        why = ("it lies outside every monitor -- a window manager parks the "
+               "windows of a hidden workspace there")
+    else:
+        why = screenshot.macos_hidden_reason(sess)
+        if why is None:
+            return None
+    return (f"the GUI frame is not visible on screen: {why}. Animations and "
+            "frame timings may record nothing.")
 
 
 def session_ps(name: str) -> dict[str, Any]:

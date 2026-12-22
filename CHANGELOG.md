@@ -1,5 +1,31 @@
 # Changelog
 
+## Unreleased
+
+Fixes from testing a macOS (NS) Emacs build with GUI sessions.
+
+- **macOS's "reopen windows" dialog does not block GUI starts.** macOS asks
+  the question after a crash of any app with the same bundle id, and Emacs
+  waits in it before it reads its init file, so `start` timed out.
+- **Extra top-level frames are titled `elate:<session>` when they are
+  created**, so a window-manager rule matching the title catches them. A
+  `name` or `title` passed to `make-frame` wins, and `frame-title-format`
+  applies from the next redisplay on.
+- **`visibility_warning`** in the `start` and `info` results (MCP
+  `elate_start`, `elate_info`) says when nothing the GUI frame draws reaches
+  a screen: a hidden workspace, another Space, an iconified frame, a locked
+  Mac. `info` reports `screen.visible` and `screen.on_screen`, the fraction
+  of the frame that lies on a monitor.
+- **`minimal` and `clean-install` sessions start with an Emacs whose
+  `.el.gz` files are newer than their `.elc`**, such as an Emacs.app copied
+  without its timestamps; startup failed with "Recursive load".
+- **A GUI Emacs that dies during startup is reported with its signal or
+  exit status**, and with the path of the crash report if macOS wrote one.
+  For a SIGKILL that may come from an invalid code signature, the error says
+  how to repair the binary.
+- `signal` names the right signal for macOS crash reports outside the
+  SIGNAL namespace, e.g. `SIGKILL (Code Signature Invalid)`.
+
 ## 0.17.0
 
 Feedback round from an agent that drove elate through a 55-run scenario

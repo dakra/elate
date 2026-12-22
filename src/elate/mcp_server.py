@@ -276,7 +276,9 @@ def elate_start(
     it with elate_keys/elate_type/elate_mouse/elate_eval, observe with
     elate_state (or elate_screenshot for pixels), and elate_stop it when
     done. 'size' is COLSxROWS characters for both UIs (the GUI frame is
-    measured in characters too).
+    measured in characters too). "visibility_warning" says that nothing
+    the GUI frame draws reaches a screen; a window manager may still move
+    the frame later, so check elate_info before measuring animations.
     """
     try:
         m = _SIZE_RE.match(size)
@@ -306,15 +308,16 @@ def elate_start(
             ttl=ttl,
         )
         sess.log("mcp-start", name=name, via="mcp")
+        # First: it gives a window manager a moment to place the frame before
+        # session_info checks whether the frame is visible.
+        wm_warning = S.gui_wm_warning(sess)
         info = S.session_info(sess.name)
         # Transient GTK/dbus helpers spawned during GUI startup read as
         # "orphans" seconds after launch; elate_info/elate_list still
         # track real leaks later. Mirrors cmd_start.
         info.pop("orphans", None)
-        if sess.ui == "gui":
-            wm_warning = S.gui_wm_warning(sess)
-            if wm_warning:
-                info["wm_warning"] = wm_warning
+        if wm_warning:
+            info["wm_warning"] = wm_warning
         if info.get("init_error") and not allow_init_error:
             return _json({"ok": False,
                           "error": S.init_error_failure(sess, info["init_error"]),
@@ -513,8 +516,10 @@ def elate_info(
     Returns status, pid, emacs binary + version, config mode, terminal
     size, sandbox path, tmux socket, uptime, and init_error (an error
     signalled by startup elisp -- re-check it after a reconnect, it is
-    otherwise only reported in the elate_start response). Works on dead
-    and stopped sessions too.
+    otherwise only reported in the elate_start response). A GUI session
+    also has screen (monitor, scale factor, on_screen: the fraction of the
+    frame that lies on a monitor) and, when nothing it draws reaches a
+    screen, visibility_warning. Works on dead and stopped sessions too.
     """
     try:
         return _ok(S.session_info(session))

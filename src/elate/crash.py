@@ -38,6 +38,16 @@ def signal_name(num: int) -> str:
     return _SIGNALS.get(num, f"signal {num}")
 
 
+def exit_signal(returncode: int) -> str | None:
+    """The signal a Popen RETURNCODE stands for, or None.
+
+    128+N is how a shell script reports a child killed by signal N.
+    """
+    if returncode < 0:
+        return signal_name(-returncode)
+    return _SIGNALS.get(returncode - 128)
+
+
 def signal_from_log(log_path: Path | None) -> str | None:
     """Fatal-signal name grepped from an Emacs stderr / GUI process log.
 
@@ -109,6 +119,13 @@ def _ips_signal(header: dict[str, Any], body: dict[str, Any]) -> str | None:
     """Signal name from a report's termination block (no frame parsing)."""
     term = body.get("termination")
     if isinstance(term, dict):
+        # Only the SIGNAL namespace's code is a signal number. CODESIGNING,
+        # DYLD, ... have codes of their own; the exception names the signal,
+        # e.g. "SIGKILL (Code Signature Invalid)".
+        if term.get("namespace") not in (None, "SIGNAL"):
+            exc = body.get("exception")
+            signal = exc.get("signal") if isinstance(exc, dict) else None
+            return signal or term.get("indicator")
         code = term.get("code")
         if isinstance(code, int) and code in _SIGNALS:
             return _SIGNALS[code]

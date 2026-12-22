@@ -22,6 +22,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import sys
 from pathlib import Path
 from typing import Sequence
 
@@ -33,6 +34,9 @@ CONFIG_MODES = ("minimal", "bare", "init-file", "clean-install")
 
 _MINIMAL_DEFAULTS = """\
 ;; Deterministic, test-friendly defaults.
+;; With `load-prefer-newer' on, an Emacs whose own .el.gz files are newer
+;; than their .elc needs jka-compr to load any of them, itself included.
+(require 'jka-compr)
 (setq inhibit-startup-screen t
       inhibit-startup-echo-area-message (user-login-name)
       initial-scratch-message nil
@@ -76,6 +80,19 @@ def _frame_geometry_forms(cols: int, rows: int,
     if title:
         forms.append(f"(setq frame-title-format {elisp_string(title)})")
     return forms
+
+
+# After a crash of an app with the same bundle id, macOS asks at launch
+# whether to reopen its windows, and Emacs waits in that dialog before it
+# reads any Lisp. The argument (a Cocoa user default) suppresses the
+# question. Emacs itself rejects it as an unknown option unless
+# `command-switch-alist' handles it, and stops processing the command line
+# there -- so it goes last. The form goes after the user's startup code,
+# which may set that variable.
+_MACOS_NO_REOPEN_ARGS = ["-ApplePersistenceIgnoreState", "YES"]
+_MACOS_NO_REOPEN_FORM = (
+    "(push '(\"-ApplePersistenceIgnoreState\" . "
+    "(lambda (_) (pop command-line-args-left))) command-switch-alist)")
 
 
 def create_dirs(session_dir: Path) -> dict[str, Path]:
@@ -279,6 +296,7 @@ def build_sandbox(
     # GUI frames are titled "elate:<session>" so a tiling window manager
     # can be configured to float just elate's windows (see the README).
     frame_title = f"elate:{session_dir.name}"
+    macos_gui = ui == "gui" and sys.platform == "darwin"
 
     if config == "bare":
         # User forms run inside elate-guard so a failing form is recorded
@@ -302,6 +320,8 @@ def build_sandbox(
             args += ["--eval", f"(elate-guard {form})"]
         for form in evals:
             args += ["--eval", f"(elate-guard {form})"]
+        if macos_gui:
+            args += ["--eval", _MACOS_NO_REOPEN_FORM, *_MACOS_NO_REOPEN_ARGS]
         return args
 
     # minimal / init-file: generate init/init.el and use --init-directory.
@@ -335,9 +355,12 @@ def build_sandbox(
     user_lines += list(evals)
     if user_lines:
         lines.append("(elate-guard\n " + "\n ".join(user_lines) + ")")
+    if macos_gui:
+        lines.append(_MACOS_NO_REOPEN_FORM)
     (dirs["init"] / "init.el").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    return [*ui_args, "--init-directory", str(dirs["init"])]
+    return [*ui_args, "--init-directory", str(dirs["init"]),
+            *(_MACOS_NO_REOPEN_ARGS if macos_gui else [])]
 
 
 # Env vars environment() sets to isolate the sandbox; user env must not

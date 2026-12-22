@@ -1483,6 +1483,9 @@ def cmd_start(args: argparse.Namespace) -> Result:
         owner=args.owner,
         ttl=args.ttl,
     )
+    # First: it gives a window manager a moment to place the frame before
+    # session_info checks whether the frame is visible.
+    wm_warning = S.gui_wm_warning(sess)
     info = S.session_info(sess.name)
     # Transient GTK/dbus helpers spawned during GUI startup read as
     # "orphans" seconds after launch; the count means something for a
@@ -1508,12 +1511,12 @@ def cmd_start(args: argparse.Namespace) -> Result:
             message = S.init_error_failure(sess, info["init_error"])
             info = {"ok": False, "error": message, **info}
             human = f"{human}\nERROR: {message}"
-    if sess.ui == "gui":
-        wm_warning = S.gui_wm_warning(sess)
-        if wm_warning:
-            info["wm_warning"] = wm_warning
-            print(f"elate: WARNING: {wm_warning}", file=sys.stderr)
-            human += f"\nWARNING: {wm_warning}"
+    if wm_warning:
+        info["wm_warning"] = wm_warning
+    for warning in (wm_warning, info.get("visibility_warning")):
+        if warning:
+            print(f"elate: WARNING: {warning}", file=sys.stderr)
+            human += f"\nWARNING: {warning}"
     notice = install.throttled_notice(install.staleness_notice())
     if notice:
         print(notice, file=sys.stderr)

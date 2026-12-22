@@ -375,6 +375,17 @@ def test_read_ips_parses_header_body_and_signal(tmp_path: Path) -> None:
     assert crash._ips_signal(header, body) == "SIGABRT"
 
 
+@pytest.mark.parametrize("namespace,code", [("CODESIGNING", 2), ("DYLD", 4)])
+def test_ips_signal_ignores_codes_of_other_namespaces(
+        namespace: str, code: int) -> None:
+    body = {"termination": {"namespace": namespace, "code": code,
+                            "indicator": "Invalid Page"},
+            "exception": {"signal": "SIGKILL (Code Signature Invalid)"}}
+    assert crash._ips_signal({}, body) == "SIGKILL (Code Signature Invalid)"
+    del body["exception"]
+    assert crash._ips_signal({}, body) == "Invalid Page"
+
+
 def test_find_crash_report_attributes_by_pid(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HOME", str(tmp_path))

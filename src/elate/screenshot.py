@@ -147,9 +147,13 @@ def _blocker_message(reason: str) -> str:
 
 
 def macos_window_id(pid: int,
-                    size_hint: tuple[float, float] | None = None) -> int | None:
+                    size_hint: tuple[float, float] | None = None,
+                    any_layer: bool = False) -> int | None:
     """CGWindowID of PID's on-screen window closest to SIZE_HINT, else its
-    largest one, or None."""
+    largest one, or None.
+
+    ANY_LAYER includes menus and tooltips, and frames with a `z-group`.
+    """
     try:
         import Quartz
     except ImportError as exc:
@@ -166,7 +170,7 @@ def macos_window_id(pid: int,
     for win in windows or []:
         if win.get("kCGWindowOwnerPID") != pid:
             continue
-        if win.get("kCGWindowLayer", 0) != 0:  # skip menus/tooltips/etc.
+        if win.get("kCGWindowLayer", 0) != 0 and not any_layer:
             continue
         bounds = win.get("kCGWindowBounds") or {}
         w, h = float(bounds.get("Width", 0)), float(bounds.get("Height", 0))
@@ -177,6 +181,26 @@ def macos_window_id(pid: int,
         if number is not None and (best is None or score > best[0]):
             best = (score, int(number))
     return best[1] if best else None
+
+
+def macos_hidden_reason(sess: "Session") -> str | None:
+    """Why macOS shows no window of SESS's Emacs, or None if it does.
+
+    None as well when that cannot be determined.
+    """
+    if sys.platform != "darwin" or not sess.emacs_pid:
+        return None
+    # A locked Mac still lists its windows as on-screen.
+    blocker = _macos_capture_blocker()
+    if blocker is not None:
+        return ("the display is asleep" if blocker == "display_asleep"
+                else "the screen is locked")
+    try:
+        if macos_window_id(sess.emacs_pid, any_layer=True) is None:
+            return "macOS shows no window of it; it may be on another Space"
+    except ElateError:
+        pass
+    return None
 
 
 def _capture_macos(sess: "Session", out_path: Path,

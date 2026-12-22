@@ -131,3 +131,31 @@ def test_relative_startup_paths_resolve_against_cwd(tmp_path, monkeypatch):
     # generated init must carry the absolute path.
     assert init.count(f'(load "{tmp_path.resolve() / "lib" / "setup.el"}" nil t)') == 2
     assert (sd / "home" / ".rc").is_file()
+
+
+NO_REOPEN = ["-ApplePersistenceIgnoreState", "YES"]
+
+
+@pytest.mark.parametrize("config", ["minimal", "bare"])
+def test_macos_gui_suppresses_the_reopen_windows_dialog(tmp_path, monkeypatch,
+                                                        config):
+    monkeypatch.setattr(sandbox.sys, "platform", "darwin")
+    sd = tmp_path / "sess"
+    args = sandbox.build_sandbox(sd, ui="gui", config=config,
+                                 evals=["(setq inline-marker t)"])
+    # Emacs stops at an option it does not know, so the argument is last and
+    # a command-switch-alist entry consumes it -- added after the user's
+    # code, which may set that variable.
+    assert args[-2:] == NO_REOPEN
+    startup = _init_el(sd) if config == "minimal" else " ".join(args[:-2])
+    assert startup.index("inline-marker") < startup.index(
+        "command-switch-alist")
+
+
+@pytest.mark.parametrize("ui,platform", [("tty", "darwin"), ("gui", "linux")])
+def test_reopen_argument_is_macos_gui_only(tmp_path, monkeypatch, ui, platform):
+    monkeypatch.setattr(sandbox.sys, "platform", platform)
+    sd = tmp_path / "sess"
+    args = sandbox.build_sandbox(sd, ui=ui)
+    assert NO_REOPEN[0] not in args
+    assert "command-switch-alist" not in _init_el(sd)

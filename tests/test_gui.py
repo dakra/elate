@@ -1636,6 +1636,142 @@ def test_gui_crash_detected_and_restartable(elate_home: str) -> None:
         S.stop_session(name)
 
 
+def _value(sess: S.Session, form: str) -> str:
+    return sess.semantic().eval_form(form, timeout=10.0)["value"]
+
+
+def test_gui_new_frames_are_titled_when_created(elate_home: str) -> None:
+    name = f"{NAME}title"
+    sess = S.start_session(name, ui="gui", cols=80, rows=24)
+    title = f'"elate:{name}"'
+    try:
+        # A window manager reads the title before the next redisplay.
+        assert _value(sess, "(let ((resources x-resource-name))"
+                            " (setq f (make-frame))"
+                            " (list (frame-parameter f 'title)"
+                            " (equal resources x-resource-name)))") \
+            == f"({title} t)"
+        # frame-title-format applies from then on, also to a hidden frame.
+        _value(sess, "(setq g (make-frame '((visibility . nil))))")
+        time.sleep(0.5)
+        for frame in ("f", "g"):
+            assert _value(sess, f"(mapcar (lambda (p) (frame-parameter"
+                                f" {frame} p)) '(title explicit-name))") \
+                == "(nil nil)"
+        assert _value(sess, "(frame-parameter f 'name)") == title
+    finally:
+        S.stop_session(name)
+
+
+@pytest.mark.parametrize("make", [
+    "(make-frame '((name . \"own\")))",
+    "(make-frame '((title . \"own\")))",
+    "(let ((default-frame-alist '((title . \"own\")))) (make-frame))",
+    "(let ((window-system-default-frame-alist"
+    " `((,window-system . ((name . \"own\")))))) (make-frame))",
+    "(make-frame (list (cons 'parent-frame (selected-frame))))",
+])
+def test_gui_frames_with_a_title_of_their_own(gui_sess: S.Session,
+                                              make: str) -> None:
+    title = _value(gui_sess, f"(let ((f {make})) (prog1"
+                             " (frame-parameter f 'title) (delete-frame f)))")
+    assert title in ("nil", '"own"')
+
+
+def test_gui_frame_on_screen_fraction(gui_sess: S.Session) -> None:
+    def on_screen(edges: str) -> str:
+        return _value(gui_sess, f"""
+          (cl-letf (((symbol-function 'frame-edges) (lambda (&rest _) '{edges}))
+                    ((symbol-function 'display-monitor-attributes-list)
+                     (lambda (&rest _) '(((geometry 0 0 1800 1169))
+                                         ((geometry -1920 89 1920 1080))))))
+            (format "%.2f" (elate--frame-on-screen (selected-frame))))""")
+    assert on_screen("(100 100 900 700)") == '"1.00"'
+    assert on_screen("(-400 200 400 800)") == '"1.00"'  # spans two monitors
+    assert on_screen("(1400 100 2200 700)") == '"0.50"'
+    assert on_screen("(1799 1168 2659 1708)") == '"0.00"'  # AeroSpace, hidden
+
+
+def test_gui_visibility_is_that_of_the_top_level_frame(
+        gui_sess: S.Session) -> None:
+    # The child's own edges would put it on the monitor.
+    assert _value(gui_sess, """
+      (let* ((top (selected-frame))
+             (child (make-frame (list (cons 'parent-frame top)))))
+        (unwind-protect
+            (cl-letf (((symbol-function 'selected-frame) (lambda () child))
+                      ((symbol-function 'frame-edges)
+                       (lambda (f &rest _) (if (eq f top) '(1799 1168 2659 1708)
+                                             '(20 20 200 100))))
+                      ((symbol-function 'display-monitor-attributes-list)
+                       (lambda (&rest _) '(((geometry 0 0 1800 1169))))))
+              (plist-get (elate--rpc-display-info) :on-screen))
+          (delete-frame child)))""") == "0.0"
+
+
+@pytest.mark.skipif(sys.platform != "darwin", reason="macOS window layers")
+def test_macos_frame_above_others_counts_as_on_screen(
+        gui_sess: S.Session) -> None:
+    pid = gui_sess.emacs_pid
+    _value(gui_sess, "(progn (set-frame-parameter nil 'z-group 'above)"
+                     " (sit-for 0.5))")
+    try:
+        assert shot.macos_window_id(pid) is None
+        assert shot.macos_window_id(pid, any_layer=True) is not None
+    finally:
+        _value(gui_sess, "(set-frame-parameter nil 'z-group nil)")
+
+
+@pytest.mark.parametrize("config", ["minimal", "bare"])
+def test_gui_emacs_accepts_its_command_line(elate_home: str,
+                                            config: str) -> None:
+    # Not an init error: Emacs only messages about an option it rejects.
+    name = f"{NAME}args{config}"
+    sess = S.start_session(
+        name, ui="gui", config=config, cols=80, rows=24,
+        evals=["(setq command-switch-alist '((\"-foo\" . ignore)))"])
+    try:
+        assert _value(sess, """
+          (list command-line-args-left
+                (with-current-buffer "*Messages*"
+                  (string-search "Unknown option" (buffer-string))))""") \
+            == "(nil nil)"
+    finally:
+        S.stop_session(name)
+
+
+def test_gui_invisible_frame_is_reported(elate_home: str) -> None:
+    name = f"{NAME}hidden"
+    sess = S.start_session(name, ui="gui", cols=80, rows=24)
+    try:
+        assert 0.0 <= S.session_info(name)["screen"]["on_screen"] <= 1.0
+        _value(sess, "(make-frame-invisible nil t)")
+        info = S.session_info(name)
+        assert info["screen"]["visible"] is False
+        assert "not visible on screen" in info["visibility_warning"]
+    finally:
+        S.stop_session(name)
+
+
+@pytest.mark.parametrize("screen,macos,expected", [
+    ({"graphic": True, "visible": True, "on_screen": 1.0}, None, None),
+    ({"graphic": True, "visible": True, "on_screen": 0.5}, None, None),
+    ({"graphic": True, "visible": True, "on_screen": 0.0}, None,
+     "outside every monitor"),
+    ({"graphic": True, "visible": False, "on_screen": 1.0}, None, "iconified"),
+    ({"graphic": True, "visible": True, "on_screen": 1.0},
+     "the screen is locked", "the screen is locked"),
+    ({"graphic": False}, None, None),
+    ({"graphic": True, "scale_factor": 2.0}, None, None),  # older agent
+    (None, None, None),
+])
+def test_visibility_warning(monkeypatch: pytest.MonkeyPatch, screen: Any,
+                            macos: str | None, expected: str | None) -> None:
+    monkeypatch.setattr(shot, "macos_hidden_reason", lambda sess: macos)
+    warning = S._visibility_warning(None, screen)
+    assert warning is None if expected is None else expected in warning
+
+
 def test_gui_bare_config_frame_size(elate_home: str) -> None:
     # bare (-Q) has no init file; geometry comes from a --eval set-frame-size.
     name = f"{NAME}bare"
