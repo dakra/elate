@@ -83,7 +83,8 @@ from typing import Any, Callable
 
 from . import compose, diagnostics, eld, paths
 from . import session as S
-from .errors import ClientMissing, ElateError, WaitTimeout
+from .errors import (ClientMissing, ElateError, NotRunnable, WaitTimeout,
+                     rejecting)
 
 MAX_STEP_TIMEOUT = 600.0
 
@@ -164,6 +165,7 @@ _ASSERT_KINDS: dict[str, set[str]] = {
     "eval": {"timeout", "buffer"},
     "snapshot": set(),  # options live inside the value object, not as siblings
     "pixel": set(),  # {"x", "y", "color", "tolerance", "window"} inside the value
+    "redraw": set(),
 }
 
 _SNAPSHOT_NAME_RE = re.compile(r"^[A-Za-z0-9._-]+$")
@@ -243,6 +245,7 @@ def template_vars(node: Any) -> set[str]:
     return names
 
 
+@rejecting()
 def declared_variants(raw: Any) -> dict[str, dict[str, str]]:
     """Validate and return the scenario's "variants" block ({} if absent).
 
@@ -283,6 +286,7 @@ def declared_variants(raw: Any) -> dict[str, dict[str, str]]:
     return block
 
 
+@rejecting()
 def render_script(raw: Any, overrides: dict[str, str],
                   variant: str | None = None) -> dict[str, Any]:
     """Apply {{var}} templating to a raw scenario dict; return the result.
@@ -382,6 +386,7 @@ def _check_xfail_variants(rendered: dict[str, Any],
                 f'declared in "variants" (declared: {sorted(variants)})')
 
 
+@rejecting()
 def load_raw(path: str | Path, use_config: bool = True,
              emacs: str | None = None) -> tuple[Any, Path]:
     """Read a scenario to a raw value + base_dir (no templating/validation).
@@ -442,6 +447,7 @@ def load_script(path: str | Path,
     return script, base
 
 
+@rejecting()
 def validate_script(script: Any) -> None:
     """Validate the script shape; raise ElateError with a precise message."""
     if not isinstance(script, dict):
@@ -973,6 +979,8 @@ def _validate_assert(spec: Any, where: str) -> None:
         _validate_snapshot(val, where)
     if kind == "pixel":
         _validate_pixel(val, where)
+    if kind == "redraw" and val is not True:
+        raise ElateError(f'{where}: assert "redraw" takes true')
 
 
 def _validate_pixel(val: Any, where: str) -> None:
@@ -1499,7 +1507,7 @@ def _run_session_name(prefer: str | None,
     if prefer:
         cleaned = re.sub(r"[^A-Za-z0-9._-]+", "-", str(prefer)).strip("-._")[:64]
         if cleaned.startswith("run-"):
-            raise ElateError(
+            raise NotRunnable(
                 f"a kept session name cannot start with 'run-' (reserved for "
                 f"throwaway run sessions, swept by purge --glob 'run-*'): "
                 f"{cleaned!r}")
@@ -1733,6 +1741,7 @@ def _step_timeout(step: dict[str, Any], verb: str,
         * float(defaults.get("_scale", 1.0))
 
 
+@rejecting()
 def timeout_scale(explicit: float | None = None,
                   config: dict[str, Any] | None = None) -> float:
     """The factor every step and wait timeout is multiplied by.
@@ -2136,6 +2145,15 @@ def _eval_assert(sess: S.Session, spec: dict[str, Any],
                 f"{val['color']} (channel difference {off} > tolerance "
                 f"{tolerance})", {"pixel": got})
         return {"pixel": got, "difference": off}
+
+    if kind == "redraw":
+        from . import redraw
+        if sess.ui != "gui":
+            raise _StepFailure('assert "redraw" needs a GUI session')
+        got = redraw.check(sess)
+        if got["failed"]:
+            raise _StepFailure(redraw.describe(got), {"redraw": got})
+        return {"redraw": got}
 
     # kind == "eval": passes when the form evaluates without error to non-nil
     defaults = ctx.get("_defaults") or {}

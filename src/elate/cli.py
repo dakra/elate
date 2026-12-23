@@ -20,6 +20,7 @@ from . import __version__, eld, install, session as S
 from .errors import (
     ElateError,
     EvalTimeout,
+    NotRunnable,
     RpcError,
     ScreenshotError,
     TransportError,
@@ -58,14 +59,14 @@ def _read_set_files(pairs: list[tuple[str, str]],
     set_names = {k for k, _ in set_vars}
     for name, path in pairs:
         if name in out:
-            raise ElateError(f"--set-file {name!r} given more than once")
+            raise NotRunnable(f"--set-file {name!r} given more than once")
         if name in set_names:
-            raise ElateError(
+            raise NotRunnable(
                 f"{name!r} is bound by both --set and --set-file -- drop one")
         try:
             text = Path(path).expanduser().read_text(encoding="utf-8")
         except (OSError, UnicodeDecodeError) as exc:
-            raise ElateError(
+            raise NotRunnable(
                 f"cannot read --set-file {name!r} from {path!r}: "
                 f"{exc}") from exc
         out[name] = re.sub(r"\r?\n\Z", "", text, count=1)
@@ -897,11 +898,15 @@ def build_parser() -> argparse.ArgumentParser:
                     "collected section to show). 'profile run FORM' does "
                     "start -> eval FORM (normal eval discipline incl. "
                     "timeout + backtraces) -> stop -> report in one call. "
+                    "'profile native' samples the C side instead (macOS): "
+                    "inclusive time per C function on the main thread over "
+                    "the next --secs seconds, whatever Emacs does then. "
                     "Profiles depend on session history (everything the "
                     "session ran is in the samples) -- profile in a fresh "
                     "throwaway session for authoritative numbers, like "
                     "lint.")
-    sp.add_argument("action", choices=["start", "stop", "report", "run"])
+    sp.add_argument("action",
+                    choices=["start", "stop", "report", "run", "native"])
     sp.add_argument("form", nargs="?",
                     help="for 'run': the elisp form to profile")
     grp = sp.add_mutually_exclusive_group()
@@ -918,6 +923,8 @@ def build_parser() -> argparse.ArgumentParser:
                          "(default 6, max 20)")
     sp.add_argument("--timeout", type=float, default=None, metavar="SECS",
                     help="run: eval timeout (default 15)")
+    sp.add_argument("--secs", type=int, default=None, metavar="N",
+                    help="native: how long to sample (default 5)")
 
     sp = sub.add_parser(
         "bench",
@@ -1188,6 +1195,31 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--window", nargs="?", const="", metavar="BUFFER",
                     help="coordinates relative to the body of the window "
                          "showing BUFFER (default: the selected window)")
+
+    sub.add_parser(
+        "redraw-check",
+        help="compare the frame with a full redraw of it (gui only)",
+        description="Find stale display: picture the selected frame after a "
+                    "redisplay, after a second one, and after redraw-frame. "
+                    "'stale' (the redraw changed something) exits 1. 'late' "
+                    "(the second redisplay did) exits 1 where Emacs has "
+                    "gpu-capture-frame, which takes all three without "
+                    "letting timers run and works off screen and on a "
+                    "locked Mac; with ordinary screenshots it can be an "
+                    "animation and is only reported, and a change right "
+                    "before the redraw can look stale. A difference comes "
+                    "with its bounding box in frame pixels, whether a "
+                    "window start moved, and the pictures. Needs "
+                    "elate[image].")
+
+    sp = sub.add_parser(
+        "cpu", help="CPU time the session uses while left alone",
+        description="Measure the CPU time of Emacs and of each process it "
+                    "started over the next --secs seconds, without sending "
+                    "the session anything: what its timers and process "
+                    "output cost. Children that end meanwhile count too.")
+    sp.add_argument("--secs", type=float, default=5.0, metavar="N",
+                    help="how long to measure (default 5)")
 
     sp = sub.add_parser(
         "logs", aliases=["stderr"],
@@ -1831,6 +1863,36 @@ def cmd_pixel(args: argparse.Namespace) -> Result:
     return data, f"{data['rgb']} at {args.x},{args.y}", 0
 
 
+def cmd_redraw_check(args: argparse.Namespace) -> Result:
+    from . import redraw
+
+    sess = _require_session(args)
+    data = redraw.check(sess)
+    sess.log("redraw-check", stale=data["stale"], late=data["late"])
+    human = redraw.describe(data)
+    if data.get("images"):
+        human += f"\npictures: {Path(data['images']['first']).parent}"
+    return {**data, "ok": not data["failed"]}, human, int(data["failed"])
+
+
+def cmd_cpu(args: argparse.Namespace) -> Result:
+    if not 0 < args.secs <= 600:
+        raise UsageError("--secs must be above 0 and at most 600")
+    sess = _require_session(args)
+    sess.log("cpu", secs=args.secs)
+    data = S.cpu_usage(sess, args.secs)
+    lines = [f"{'CPU s':>9} {'%':>7}  {'PID':>7}  COMMAND"]
+    lines += [f"{p['cpu_seconds']:>9.4f} {p['percent']:>7.2f}  {p['pid']:>7}  "
+              f"{p['command'][:120]}{' [emacs]' if p['emacs'] else ''}"
+              for p in data["processes"]]
+    ended = sum(p["ended_children_cpu_seconds"] for p in data["processes"])
+    if ended:
+        lines.append(f"{ended:>9.4f}  in children that ended meanwhile")
+    lines += [f"{'?':>9}  not readable: {p['pid']} {p['command'][:120]}"
+              for p in data["unreadable"]]
+    return data, "\n".join(lines), 0
+
+
 def cmd_ps(args: argparse.Namespace) -> Result:
     data = S.session_ps(_name_arg(args))
     if not data["processes"]:
@@ -2309,6 +2371,28 @@ def cmd_profile(args: argparse.Namespace) -> Result:
     if args.action != "run" and args.timeout is not None:
         raise ElateError(
             f"--timeout applies to 'profile run', not 'profile {args.action}'")
+    if args.action == "native":
+        for flag, value in (("--depth", args.depth), ("a form", args.form),
+                            ("--cpu/--mem/--both", args.mode)):
+            if value is not None:
+                raise ElateError(f"'profile native' takes no {flag}"
+                                 .replace("no a ", "no "))
+        secs = args.secs if args.secs is not None else 5
+        if not 0 < secs <= 60:
+            raise UsageError("--secs must be between 1 and 60")
+        sess.log("profile", action="native", secs=secs)
+        data = S.profile_native(sess, secs)
+        lines = [f"== native: {data['samples']} samples of the main thread "
+                 f"in {secs}s ==", "time including callees:"]
+        lines += [f"  {f['percent']:6.1f}%  {f['name']}  ({f['image']})"
+                  for f in data["functions"]]
+        if data["functions-truncated"]:
+            lines.append("  ... (function list truncated)")
+        lines.append(f"complete call tree: {data['file']}")
+        return data, "\n".join(lines), 0
+    if args.secs is not None:
+        raise ElateError(f"--secs applies to 'profile native', not 'profile "
+                         f"{args.action}'")
     depth = args.depth if args.depth is not None else 6
     timeout = args.timeout if args.timeout is not None else 15.0
     if args.action == "run":
@@ -3168,19 +3252,19 @@ def cmd_run(args: argparse.Namespace) -> Result:
     if args.session and args.emacs:
         # Loud, never silent: an existing session already runs its own
         # binary; --emacs cannot retroactively apply to it.
-        raise ElateError(
+        raise NotRunnable(
             "--emacs cannot apply to an existing session (-s NAME); drop "
             "-s to run a fresh session with that binary")
     if args.name and not args.keep:
         # A name is only meaningful for a session that survives the run;
         # otherwise it just leaves a non-run-* leftover on failure.
-        raise ElateError("--name requires --keep (it names the kept session)")
+        raise NotRunnable("--name requires --keep (it names the kept session)")
     if args.retries < 0:
         raise UsageError("--retries must be >= 0")
     if args.retries and args.session:
-        raise ElateError("--retries needs fresh sessions; drop -s NAME")
+        raise NotRunnable("--retries needs fresh sessions; drop -s NAME")
     if args.retries and args.keep:
-        raise ElateError("--retries cannot be combined with --keep: each "
+        raise NotRunnable("--retries cannot be combined with --keep: each "
                          "attempt needs a fresh session")
     if args.timeout_scale is not None:
         SC.timeout_scale(args.timeout_scale)
@@ -3387,7 +3471,7 @@ def _resolve_binaries(args: argparse.Namespace) -> list[str | None]:
     if args.emacs_glob:
         matches = sorted(globlib.glob(str(Path(args.emacs_glob).expanduser())))
         if not matches:
-            raise ElateError(f"--emacs-glob matched nothing: {args.emacs_glob}")
+            raise NotRunnable(f"--emacs-glob matched nothing: {args.emacs_glob}")
         binaries.extend(matches)
     seen: set[str] = set()
     uniq: list[str | None] = []
@@ -3398,7 +3482,7 @@ def _resolve_binaries(args: argparse.Namespace) -> list[str | None]:
             # surface; resolve them here too before rejecting.
             which = shutil.which(resolved)
             if which is None:
-                raise ElateError(f"not an executable emacs binary: {b} "
+                raise NotRunnable(f"not an executable emacs binary: {b} "
                                  "(not a file, and not found on PATH)")
             resolved = which
         # Dedup on the real path so the same binary via different
@@ -3419,21 +3503,21 @@ def _parse_axes(args: argparse.Namespace) -> dict[str, list[str]]:
         name, sep, vals = spec.partition("=")
         name = name.strip()
         if not sep or not name:
-            raise ElateError(f"--param expects NAME=v1,v2,..., got {spec!r}")
+            raise NotRunnable(f"--param expects NAME=v1,v2,..., got {spec!r}")
         if name == "emacs":
-            raise ElateError(
+            raise NotRunnable(
                 "--param 'emacs' is reserved (the Emacs binary is its own "
                 "axis; use --emacs / --emacs-glob)")
         if name == "variant":
-            raise ElateError(
+            raise NotRunnable(
                 "--param 'variant' is reserved (variants are their own "
                 'axis; declare a "variants" block in the scenario and '
                 "filter with --variant)")
         if name in axes:
-            raise ElateError(f"--param {name!r} given more than once")
+            raise NotRunnable(f"--param {name!r} given more than once")
         values = [v for v in (s.strip() for s in vals.split(",")) if v]
         if not values:
-            raise ElateError(f"--param {name!r} lists no values")
+            raise NotRunnable(f"--param {name!r} lists no values")
         axes[name] = values
     return axes
 
@@ -3454,7 +3538,7 @@ def _matrix_plan(script_path: str, args: argparse.Namespace,
     raw, base = SC.load_raw(script_path, use_config=not args.no_config,
                             emacs=next((b for b in binaries if b), None))
     if not isinstance(raw, dict):
-        raise ElateError(f"{script_path}: a script must be a JSON object "
+        raise NotRunnable(f"{script_path}: a script must be a JSON object "
                          'with a "steps" list')
     variants = SC.declared_variants(raw)
     referenced = SC.template_vars({k: v for k, v in raw.items()
@@ -3476,7 +3560,7 @@ def _matrix_plan(script_path: str, args: argparse.Namespace,
     if not multi:
         dead_files = sorted(n for n in file_vars if n not in referenced)
         if dead_files:
-            raise ElateError(
+            raise NotRunnable(
                 f"--set-file name(s) {dead_files} are never referenced by a "
                 "{{name}} template in the scenario")
     for vname in variant_axis:
@@ -3485,7 +3569,7 @@ def _matrix_plan(script_path: str, args: argparse.Namespace,
         dead = [k for k in variants[vname]
                 if k != "requires" and k not in referenced]
         if dead:
-            raise ElateError(
+            raise NotRunnable(
                 f"{script_path}: variant {vname!r} binds {dead} never "
                 "referenced by a {{name}} template in the scenario")
         # A --param axis crossing a variant-bound variable would silently
@@ -3493,7 +3577,7 @@ def _matrix_plan(script_path: str, args: argparse.Namespace,
         # making the variant columns identical -- loud, never silent.
         clash = [n for n in my_axes if n in variants[vname]]
         if clash:
-            raise ElateError(
+            raise NotRunnable(
                 f"--param axis/axes {clash} collide with binding(s) of "
                 f"variant {vname!r}: a variant's bindings co-vary -- drop "
                 "the --param axis or the variant key")
@@ -3625,7 +3709,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
     file_vars = _read_set_files(args.set_file_vars, [])
     fclash = sorted(n for n in file_vars if n in axes)
     if fclash:
-        raise ElateError(
+        raise NotRunnable(
             f"--set-file name(s) {fclash} collide with a --param axis of "
             "the same name -- a constant binding cannot also be an axis")
     selected: list[str] = []
@@ -3633,7 +3717,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
         selected.extend(v for v in (s.strip() for s in spec.split(",")) if v)
     if len(set(selected)) != len(selected):
         dup = sorted({n for n in selected if selected.count(n) > 1})
-        raise ElateError(f"--variant name(s) {dup} given more than once")
+        raise NotRunnable(f"--variant name(s) {dup} given more than once")
 
     multi = len(args.scripts) > 1
     combos: list[dict[str, Any]] = []
@@ -3647,11 +3731,11 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
         declared |= names
     if selected:
         if not declared:
-            raise ElateError('--variant given but the scenario declares no '
+            raise NotRunnable('--variant given but the scenario declares no '
                              '"variants" block')
         unknown_v = [n for n in selected if n not in declared]
         if unknown_v:
-            raise ElateError(
+            raise NotRunnable(
                 f"unknown --variant name(s) {unknown_v}; the scenario(s) "
                 f"declare {sorted(declared)}")
     # An axis no scenario references is almost certainly a mistake (a
@@ -3659,13 +3743,13 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
     # deliberate "repeat" axis can reference {{name}} in a comment.
     unused = [n for n in axes if n not in used]
     if unused:
-        raise ElateError(
+        raise NotRunnable(
             f"--param axis/axes {sorted(unused)} are never referenced by a "
             "{{name}} template in the scenario" + ("s" if multi else ""))
     if multi:
         dead_files = sorted(n for n in file_vars if n not in used)
         if dead_files:
-            raise ElateError(
+            raise NotRunnable(
                 f"--set-file name(s) {dead_files} are never referenced by a "
                 "{{name}} template in any scenario")
 
@@ -3678,7 +3762,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
                 combo["scenario"] = combo["script"]
         if args.snapshot_dir and Path(args.snapshot_dir).is_absolute() and \
                 len(set(stems)) != len(stems):
-            raise ElateError(
+            raise NotRunnable(
                 "scenarios with the same file name would share golden "
                 "snapshots in an absolute --snapshot-dir; rename one or drop "
                 "--snapshot-dir")
@@ -3695,6 +3779,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
             combo["error"] = None
         except ElateError as exc:
             combo["rendered"], combo["error"] = None, str(exc)
+            combo["rejected"] = True
 
     fmt = args.format
     quiet = getattr(args, "field_mode", False)
@@ -3756,6 +3841,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
                 should_stop=cancel.is_set)
         except ElateError as exc:
             # One broken combo must not abort the rest of the matrix.
+            combo["rejected"] = isinstance(exc, NotRunnable)
             return _matrix_entry(combo, None, str(exc))
         combo["cases"] = _testcases(run)
         return _matrix_entry(combo, run, None)
@@ -3807,6 +3893,9 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
               for k in ("pass", "fail", "skip", "flaky")}
     wall = round(_time.monotonic() - t0, 3)
     success = counts["fail"] == 0
+    # Nothing ran at all: like `run` with a scenario that cannot run.
+    code = (0 if success
+            else 2 if all(c.get("rejected") for c in combos) else 1)
     data = {"success": success, "scripts": list(args.scripts),
             "script": args.scripts[0],
             "axes": (["scenario"] if multi else [])
@@ -3814,8 +3903,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
             + list(axes),
             "totals": counts, "duration": wall, "results": final}
     if fmt == "junit":
-        return data, _matrix_junit(final, combos, label_of), \
-            0 if success else 1
+        return data, _matrix_junit(final, combos, label_of), code
     lines = [f"{'RESULT':<6} {'TIME':>7}  COMBO"]
     for r, combo in zip(final, combos):
         lines.append(_matrix_line(r, label_of(combo, r.get("version"))))
@@ -3825,7 +3913,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
     lines.append(
         f"{counts['pass']}/{len(final)} combo(s) passed"
         f"{' (' + extra + ')' if extra else ''} in {wall:.1f}s")
-    return data, "\n".join(lines), 0 if success else 1
+    return data, "\n".join(lines), code
 
 
 _MATRIX_VERDICT = {"pass": "pass", "fail": "FAIL", "skip": "SKIP",
@@ -4025,6 +4113,8 @@ _COMMANDS = {
     "info": cmd_info,
     "ps": cmd_ps,
     "pixel": cmd_pixel,
+    "redraw-check": cmd_redraw_check,
+    "cpu": cmd_cpu,
     "menu": cmd_menu,
     "path": cmd_path,
     "logs": cmd_logs,
@@ -4295,7 +4385,7 @@ def _dispatch(args: argparse.Namespace, field: str | None) -> int:
             print(json.dumps(payload, ensure_ascii=False))
         else:
             print(f"elate: {exc}", file=sys.stderr)
-        return 1
+        return 2 if isinstance(exc, NotRunnable) else 1
     if field is not None:
         # A non-zero code (e.g. an elisp eval error) prints nothing to
         # stdout: `[ "$(elate … --raw)" = x ]` must compare against

@@ -13,6 +13,7 @@ the session.
 
 from __future__ import annotations
 
+import ctypes
 import os
 import re
 import subprocess
@@ -67,6 +68,47 @@ def process_table() -> dict[int, Proc]:
                           parts[9] if len(parts) > 9 else "",
                           zombie=parts[3].startswith("Z"))
     return table
+
+
+class _RusageV1(ctypes.Structure):
+    _fields_ = [("uuid", ctypes.c_uint8 * 16)] + [
+        (name, ctypes.c_uint64) for name in (
+            "user_time", "system_time", "pkg_idle_wkups", "interrupt_wkups",
+            "pageins", "wired_size", "resident_size", "phys_footprint",
+            "proc_start_abstime", "proc_exit_abstime", "child_user_time",
+            "child_system_time", "child_pkg_idle_wkups",
+            "child_interrupt_wkups", "child_pageins",
+            "child_elapsed_abstime")]
+
+
+class _Timebase(ctypes.Structure):
+    _fields_ = [("numer", ctypes.c_uint32), ("denom", ctypes.c_uint32)]
+
+
+def cpu_seconds(pid: int) -> tuple[float, float] | None:
+    """CPU time (user + system) used so far by PID, and by its children
+    that ended and that it has waited for. None if unknown.
+
+    macOS counts it exactly, Linux in clock ticks (usually 10 ms).
+    """
+    if sys.platform == "darwin":
+        usage, base = _RusageV1(), _Timebase()
+        ctypes.CDLL(None).mach_timebase_info(ctypes.byref(base))
+        if ctypes.CDLL("/usr/lib/libproc.dylib").proc_pid_rusage(
+                pid, 1, ctypes.byref(usage)) != 0:
+            return None
+        unit = base.numer / base.denom / 1e9
+        return ((usage.user_time + usage.system_time) * unit,
+                (usage.child_user_time + usage.child_system_time) * unit)
+    try:
+        stat = Path(f"/proc/{pid}/stat").read_text(encoding="utf-8",
+                                                   errors="replace")
+        user, system, child_user, child_system = (
+            int(v) for v in stat.rpartition(")")[2].split()[11:15])
+        tick = os.sysconf("SC_CLK_TCK")
+        return (user + system) / tick, (child_user + child_system) / tick
+    except (OSError, ValueError):
+        return None
 
 
 def marked_pids(marker_value: str, table: dict[int, Proc],
@@ -142,12 +184,12 @@ def session_tree(roots: Iterable[int | None], marker_value: str,
     over children and over process groups led by a member; a group led
     by anything else is never entered, so a marked process cannot pull in
     its unmarked parent or siblings. MARKER_VALUE adds
-    environment-marked processes. Everything started before SINCE
-    (floored to ps's 1-second granularity) is dropped, as are this
-    process and its ancestors.
+    environment-marked processes. Everything started before SINCE is
+    dropped, with a second to spare since `ps` rounds start times down and
+    on Linux can be a second early; so are this process and its ancestors.
     """
     table = process_table() if table is None else table
-    threshold = int(since)
+    threshold = int(since) - 1
     exclude = own_lineage(table)
     seeds = {pid for pid in roots if pid} | marked_pids(marker_value, table)
     children: dict[int, list[int]] = {}

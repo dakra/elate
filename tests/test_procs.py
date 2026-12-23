@@ -130,6 +130,14 @@ def test_marker_in_arguments_is_not_environment(tmp_path: Path):
             p.wait()
 
 
+def test_session_tree_allows_for_a_start_time_one_second_early():
+    # Linux's ps can report 99.x for a process started at 100.6.
+    table = {7: procs.Proc(7, 1, 7, 99.0, "emacs"),
+             8: procs.Proc(8, 1, 8, 98.0, "older")}
+    tree = procs.session_tree([7, 8], "/no/such/marker", 100.6, table)
+    assert [p.pid for p in tree] == [7]
+
+
 def test_session_tree_ignores_processes_older_than_the_session(tmp_path: Path):
     marker = str(tmp_path / "scratch")
     old = subprocess.Popen(

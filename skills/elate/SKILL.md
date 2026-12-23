@@ -55,8 +55,8 @@ uvx elate stop s --purge                      # ALWAYS stop your sessions when d
 - **Always name sessions** (`--name`) and `elate stop NAME --purge` when
   done; `elate list` shows leftovers.
 - Most commands need `-s NAME` **before** the subcommand: `elate -s s eval …`.
-- The sandbox `$HOME` is fake and there is **no network**: create fixture
-  files via `eval` (`(with-temp-file "~/f" …)`) or `start --home-seed DIR`.
+- The sandbox `$HOME` is fake, but the network and the user's running
+  programs are within reach; before loading a real config read SESSIONS.md. Create fixture files via `eval` (`(with-temp-file "~/f" …)`) or `start --home-seed DIR`.
   Put your own setup files in the session's private scratch dir (`elate -s
   NAME path`; `$ELATE_SCRATCH` inside Emacs), not a shared temp dir.
 - `--load FILE` loads it (directory on `load-path`); `--load DIR` only
@@ -145,9 +145,11 @@ Details for all of these: INPUT.md and INSPECT.md.
 | see which internal functions ran, with args | `trace on FN…` / `trace read` | INSPECT.md |
 | a structured value instead of a printed sexp | `eval --json-result`, `--raw`, `--field NAME` | INSPECT.md |
 | A/B one function against a git revision | `eval --file f.el --defun NAME --rev REV` | INSPECT.md |
+| CPU time of timers and process output; time per C function | `cpu --secs N`, `profile native` | INSPECT.md |
 | run ERT inside a live session; lint; profile | `test`, `lint`, `profile run`, `bench` | INSPECT.md |
 | Emacs crashed | `session_died` in the result, `logs`, `wait dead` | INSPECT.md |
 | images, fringes, fonts, child frames: real pixels | `--ui gui`, `screenshot --window/--region`, `pixel` | GUI.md |
+| leftovers on screen after a change (stale display) | `redraw-check`, `{"assert": {"redraw": true}}` | GUI.md |
 | code opens a context menu or dialog | `menu`, `menu choose ITEM`, `menu dismiss` | GUI.md |
 | GUI frames get in the user's way | `start --monitor N --position X,Y --background` | GUI.md |
 | animations or frame timings record nothing | `visibility_warning` and `screen.on_screen` in `info` | GUI.md |
@@ -172,7 +174,8 @@ Output is the human table on a terminal and **JSON when stdout is not a
 TTY** — you get clean JSON automatically; `--json` / `--human` (before the
 subcommand) force either. Parse the JSON, don't scrape the table. Exit
 codes: **0** success, **1** error (elisp errors, test failures, lint
-findings), **2** usage error, **3** `wait` timeout — `elate -s s eval
+findings), **2** usage error, or a scenario or `start` rejected before any Emacs ran,
+**3** `wait` timeout — `elate -s s eval
 '(my-check)' && next-step` needs no parsing. Eval's default `value` is a
 *printed sexp string*: for structured probes use `eval --json-result` (real
 JSON; check `value-encoding`) or `eval --raw` (bare value, stdout empty on
@@ -199,7 +202,7 @@ images** instead of PNG files to read. If `elate_*` MCP tools are already
 available in your session (someone registered the server — the plugin is
 CLI-first and does not register it for you), use them directly — do **not**
 register a duplicate; otherwise register it with
-`claude mcp add elate -- uvx elate mcp`. The 39 `elate_*` tools cover the core surface (`attach`, `resize`,
+`claude mcp add elate -- uvx elate mcp`. The 41 `elate_*` tools cover the core surface (`attach`, `resize`,
 `prune`, `stderr`, `screen`, `export-script`, `convert`, `snap`, `matrix`, `install`, and `update` stay CLI-only); `prune`
 aliases `purge`, `stderr` aliases `logs`, and `screen` aliases `screenshot`. Sessions are shared
 between both (same names, same sandboxes), so you can mix.

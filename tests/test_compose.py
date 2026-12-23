@@ -340,9 +340,9 @@ def test_retries_reject_keep_and_bad_scale_fails_fast(
         work: Path, elate_home: Path, capsys: pytest.CaptureFixture[str]):
     scen = _write(work / "s.json", {"steps": [{"eval": "t"}]})
     code, out = _run_json(["run", str(scen), "--keep", "--retries", "1"], capsys)
-    assert code == 1 and "--keep" in out["error"]
+    assert code == 2 and "--keep" in out["error"]
     code, out = _run_json(["matrix", str(scen), "--timeout-scale", "50"], capsys)
-    assert code == 1 and "between" in out["error"]
+    assert code == 2 and "between" in out["error"]
     assert S.list_sessions() == []
 
 

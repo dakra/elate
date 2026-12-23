@@ -42,7 +42,7 @@ EXPECTED_TOOLS = {
     "elate_list", "elate_info",
     "elate_path",
     "elate_ps",
-    "elate_pixel",
+    "elate_pixel", "elate_redraw_check", "elate_cpu",
     "elate_menu",
     "elate_keys", "elate_type", "elate_send_process", "elate_mouse",
     "elate_focus", "elate_send_events",
@@ -234,7 +234,7 @@ def test_list_tools(elate_home: str) -> None:
         # recommendation (history skews numbers) and are schema-bounded.
         prof_params = tools["elate_profile"].inputSchema["properties"]
         assert set(prof_params["action"]["enum"]) == {
-            "start", "stop", "report", "run"}
+            "start", "stop", "report", "run", "native"}
         assert set(prof_params["mode"]["enum"]) == {"cpu", "mem", "both"}
         assert prof_params["depth"]["minimum"] == 1
         assert prof_params["depth"]["maximum"] == 20

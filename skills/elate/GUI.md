@@ -4,7 +4,7 @@ When TTY isn't enough: images, fringes, child frames, real fonts, pixel
 colors, native menus, drag-and-drop. Every flag: REFERENCE.md.
 
 Contents: starting and capturing · keeping frames out of your way ·
-region, window, and pixel checks · native popup menus and dialogs ·
+region, window, and pixel checks · stale display · native popup menus and dialogs ·
 below the command loop (`window-info`, `pointer`, `dnd`)
 
 ## Starting and capturing
@@ -93,6 +93,31 @@ uvx elate -s g pixel 5 5 --window '*scratch*'   # {"rgb": "#123456", ...}
   `"region"`/`"window"`, and image snapshots with `"tolerance"` (per
   channel) and `"max_diff"` (SCRIPTING.md); a mismatch writes
   `<name>.actual.png` and `<name>.diff.png` (differing pixels in red).
+
+## Stale display
+
+```sh
+uvx elate -s g redraw-check      # exit 1 if a full redraw changes the frame
+```
+Run it after the change under test. It pictures the frame after a redisplay,
+after a second one, and after `redraw-frame`, and needs `elate[image]`.
+
+- `stale`: the redraw changed something, so the frame showed leftovers.
+  Exit 1.
+- `late`: the second redisplay changed something. With `method`
+  `gpu-capture-frame` (Emacs builds that have that function) no timer can
+  run in between, so this fails too. With `method` `screenshot` it can be an
+  animation and is only reported. There, a single change right before the
+  redraw (a line of process output, an idle timer) can also look `stale`:
+  let the session come to rest first (`wait idle`), and look at `diff`.
+- `box` is the bounding box of the difference in frame pixels,
+  `starts_moved` tells a scrolled window from leftovers, and `images` are
+  the pictures and their `diff`.
+- `gpu-capture-frame` also works while the frame is off screen or the Mac is
+  locked; it leaves out the cursor. An iconified or invisible frame is an
+  error: Emacs does not draw it.
+- The redraw repairs the frame: a second run is clean.
+- In scenarios: `{"assert": {"redraw": true}}`.
 
 ## Native popup menus and dialogs
 

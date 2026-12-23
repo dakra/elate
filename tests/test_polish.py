@@ -770,7 +770,7 @@ def test_clean_install_missing_dep_structured_error(
         assert err is not None
         assert "missing dependencies" in err
         assert "no-such-dep (1.0)" in err
-        assert "no network" in err
+        assert "no package archives" in err
         # Nothing was installed; the session is up and usable regardless.
         assert S.session_info(name)["installed"] is None
         assert sess.semantic().eval_form("(+ 1 1)")["value"] == "2"

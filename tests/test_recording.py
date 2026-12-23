@@ -535,7 +535,7 @@ def test_run_script_bad_types_clean_cli_error(
         elate_home: str, tmp_path: Path,
         capsys: pytest.CaptureFixture[str]) -> None:
     """REVIEW-phase5 bug 1 repros: a wrong-typed option value must be a
-    structured validation error (valid --json, exit 1), never a raw
+    structured validation error (valid --json, exit 2), never a raw
     int()/float() traceback -- and no session is booted for it."""
     for step in ({"mouse": "click", "button": "left"},
                  {"wait": "idle", "min_idle": "fast"},
@@ -543,7 +543,7 @@ def test_run_script_bad_types_clean_cli_error(
         path = write_script(tmp_path, {"steps": [step]})
         code = cli.main(["--json", "run", path])
         out = json.loads(capsys.readouterr().out)
-        assert code == 1, step
+        assert code == 2, step
         assert out["ok"] is False and "must be" in out["error"]
     assert running_run_sessions() == []
 
@@ -650,11 +650,11 @@ def test_run_keep_name_guards(
     # --name requires --keep.
     code = cli.main(["--json", "run", path, "--name", "foo"])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "requires --keep" in out["error"]
+    assert code == 2 and "requires --keep" in out["error"]
     # A kept name cannot squat the throwaway run- namespace.
     code = cli.main(["--json", "run", path, "--keep", "--name", "run-foo"])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "run-" in out["error"]
+    assert code == 2 and "run-" in out["error"]
     # A very long name is capped, so it can't crash mkdir with a raw
     # OSError -- the run completes cleanly (parseable JSON, an int code),
     # whether or not the capped name then fits the socket path.
@@ -1034,7 +1034,7 @@ def test_run_script_env_cannot_override_isolation(
     })
     code = cli.main(["--json", "run", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and out["ok"] is False
+    assert code == 2 and out["ok"] is False
     assert "isolation" in out["error"] or "HOME" in out["error"]
 
 
@@ -1052,7 +1052,7 @@ def test_run_script_env_key_injection_is_rejected(
     })
     code = cli.main(["--json", "run", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and out["ok"] is False
+    assert code == 2 and out["ok"] is False
     assert "env var name" in out["error"]
     assert not marker.exists()          # the injected command never ran
 
@@ -1295,7 +1295,7 @@ def test_run_emacs_with_existing_session_is_loud(
     code = cli.main(["--json", "-s", NAME, "run", path,
                      "--emacs", "/some/emacs"])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1
+    assert code == 2
     assert "--emacs" in out["error"] and "existing session" in out["error"]
 
 
@@ -1839,7 +1839,7 @@ def test_matrix_param_axis(elate_home: str, tmp_path: Path,
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--param", "n=1", "--param", "n=2", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "more than once" in out["error"]
+    assert code == 2 and "more than once" in out["error"]
     assert running_run_sessions() == []
 
 
@@ -1855,12 +1855,12 @@ def test_matrix_param_guards(elate_home: str, tmp_path: Path,
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--param", "n=1", "--param", "unused=9", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "never referenced" in out["error"]
+    assert code == 2 and "never referenced" in out["error"]
     # 'emacs' is a reserved axis name.
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--param", "emacs=x", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "reserved" in out["error"]
+    assert code == 2 and "reserved" in out["error"]
 
 
 def test_matrix_param_snapshot_stem_collision(
@@ -1903,7 +1903,7 @@ def test_matrix_failure_and_bad_binary(elate_home: str, tmp_path: Path,
     # A non-executable --emacs fails fast, before any session boots.
     code = cli.main(["--json", "matrix", "--emacs", "/no/such/emacs", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "not an executable" in out["error"]
+    assert code == 2 and "not an executable" in out["error"]
     # No --emacs: the scenario's own emacs (here: PATH's), once.
     code = cli.main(["--json", "matrix", path])
     out = json.loads(capsys.readouterr().out)
@@ -1991,7 +1991,7 @@ def test_run_variant_cli(elate_home: str, tmp_path: Path,
     # An unknown name is loud and lists the declared ones (no boot).
     code = cli.main(["--json", "run", "--variant", "nope", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "unknown variant" in out["error"]
+    assert code == 2 and "unknown variant" in out["error"]
     assert "good" in out["error"] and "bad" in out["error"]
     assert running_run_sessions() == []
 
@@ -2026,7 +2026,7 @@ def test_matrix_variant_axis(elate_home: str, tmp_path: Path,
     ]:
         code = cli.main(["--json", "matrix", "--emacs", emacs, *argv, path])
         out = json.loads(capsys.readouterr().out)
-        assert code == 1 and msg in out["error"], (argv, out)
+        assert code == 2 and msg in out["error"], (argv, out)
     # --variant against a scenario with no variants block is loud too.
     plain = write_script(tmp_path, {
         "session": {"config": "bare"},
@@ -2035,7 +2035,7 @@ def test_matrix_variant_axis(elate_home: str, tmp_path: Path,
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--variant", "good", plain])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and 'no "variants"' in out["error"]
+    assert code == 2 and 'no "variants"' in out["error"]
 
 
 def test_matrix_variant_unused_binding_guard(
@@ -2051,7 +2051,7 @@ def test_matrix_variant_unused_binding_guard(
     }, "vdead.json")
     code = cli.main(["--json", "matrix", "--emacs", emacs, path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1
+    assert code == 2
     assert "'a'" in out["error"] and "dead" in out["error"]
     assert "never referenced" in out["error"]
 
@@ -2210,7 +2210,7 @@ def test_run_set_file_guards(elate_home: str, tmp_path: Path,
     ]:
         code = cli.main(["--json", "run", *argv, path])
         out = json.loads(capsys.readouterr().out)
-        assert code == 1 and msg in out["error"], (argv, out)
+        assert code == 2 and msg in out["error"], (argv, out)
     assert running_run_sessions() == []
 
 
@@ -2236,11 +2236,11 @@ def test_matrix_set_file(elate_home: str, tmp_path: Path,
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--param", "v=1,2", "--set-file", f"v={val}", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "cannot also be an axis" in out["error"]
+    assert code == 2 and "cannot also be an axis" in out["error"]
     code = cli.main(["--json", "matrix", "--emacs", emacs,
                      "--param", "n=1", "--set-file", f"dead={val}", path])
     out = json.loads(capsys.readouterr().out)
-    assert code == 1 and "never referenced" in out["error"]
+    assert code == 2 and "never referenced" in out["error"]
     assert "dead" in out["error"]
     # Documented precedence: a --set-file constant MAY override a
     # variant-bound variable (params < variant < overrides), unlike a

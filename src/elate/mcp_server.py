@@ -219,8 +219,8 @@ def elate_start(
         "package(s) for real via package-install-file into a "
         "sandbox-local package-user-dir -- verifies autoload cookies, "
         "Package-Requires, and byte-compilation of the installed copy, "
-        "which load-path injection cannot; the sandbox has no network, "
-        "so a dependency that is not built in fails with a clear "
+        "which load-path injection cannot; the sandbox has no package "
+        "archives, so a dependency that is not built in fails with a clear "
         "init_error naming it; the response's 'installed' field reports "
         "name/version/install dir/compile warnings)."))] = "minimal",
     init_file: Annotated[str | None, Field(description=(
@@ -1229,13 +1229,15 @@ def elate_lint(
 @_threaded
 def elate_profile(
     session: Annotated[str, Field(description="Session name.")],
-    action: Annotated[Literal["start", "stop", "report", "run"], Field(
+    action: Annotated[Literal["start", "stop", "report", "run", "native"], Field(
         description=(
             "'run' (recommended): start -> evaluate 'form' -> stop -> "
             "report, one structured result. 'start'/'stop' bracket a "
             "manual window (e.g. around keys/mouse interactions); "
             "'report' renders what was collected -- it works while "
-            "profiling and after stop."))],
+            "profiling and after stop. 'native' (macOS) samples the C side "
+            "instead: inclusive time per C function on the main thread "
+            "over the next 'secs' seconds."))],
     mode: Annotated[Literal["cpu", "mem", "both"], Field(description=(
         "What to sample (for start/run): 'cpu' (default; periodic SIGPROF "
         "samples), 'mem' (a sample at every allocation, counts are "
@@ -1252,6 +1254,8 @@ def elate_profile(
     timeout: Annotated[float, Field(gt=0, le=600, description=(
         "For action='run': eval timeout in seconds (0 < timeout <= "
         "600)."))] = 15.0,
+    secs: Annotated[int, Field(ge=1, le=60, description=(
+        "For action='native': how long to sample."))] = 5,
 ) -> str:
     """Profile elisp with Emacs's native sampling profiler.
 
@@ -1281,6 +1285,9 @@ def elate_profile(
         if form is not None:
             raise ElateError(
                 f"action='{action}' takes no 'form' (only 'run' does)")
+        if action == "native":
+            sess.log("profile", action="native", secs=secs, via="mcp")
+            return _ok(S.profile_native(sess, secs))
         sess.log("profile", action=action, mode=mode, via="mcp")
         if action == "start":
             return _ok(S.profile_start(sess, mode))
@@ -1935,6 +1942,61 @@ def elate_pixel(
                            window=window or buffer is not None)
         sess.log("pixel", x=x, y=y, rgb=data["rgb"], via="mcp")
         return _ok(data)
+    except Exception as exc:
+        return _fail(exc, sess)
+
+
+@server.tool(annotations=_READONLY)
+@_threaded
+def elate_redraw_check(
+    session: Annotated[str, Field(description="Session name (GUI).")],
+) -> str:
+    """Find stale display: compare the frame with a full redraw of it.
+
+    Pictures the selected frame after a redisplay, after a second one, and
+    after redraw-frame. "stale" (the redraw changed something) makes
+    ok=false. "late" (the second redisplay did) does so where Emacs has
+    gpu-capture-frame, which takes all three without letting timers run
+    and works off screen and on a locked Mac; with ordinary screenshots
+    ("method") it can be an animation and is only reported, and a change
+    right before the redraw can look stale. A difference
+    comes with "box" (frame pixels), "starts_moved" and "images". Needs
+    the elate[image] extra.
+    """
+    sess = None
+    try:
+        from . import redraw
+
+        sess = _load(session)
+        data = redraw.check(sess)
+        sess.log("redraw-check", stale=data["stale"], late=data["late"],
+                 via="mcp")
+        return _ok({**data, "summary": redraw.describe(data),
+                    "ok": not data["failed"]})
+    except Exception as exc:
+        return _fail(exc, sess)
+
+
+@server.tool(annotations=_READONLY)
+@_threaded
+def elate_cpu(
+    session: Annotated[str, Field(description="Session name.")],
+    secs: Annotated[float, Field(gt=0, le=600, description=(
+        "How long to measure."))] = 5.0,
+) -> str:
+    """CPU time the session uses while left alone, per process.
+
+    Measures Emacs and every process it started over the next 'secs'
+    seconds without sending the session anything: what its timers and
+    process output cost. Compare "emacs_cpu_seconds" between two versions,
+    or "total_cpu_seconds", which includes child processes and what those
+    used that ended meanwhile. "unreadable" lists processes of other users.
+    """
+    sess = None
+    try:
+        sess = _load(session)
+        sess.log("cpu", secs=secs, via="mcp")
+        return _ok(S.cpu_usage(sess, secs))
     except Exception as exc:
         return _fail(exc, sess)
 

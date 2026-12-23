@@ -59,6 +59,8 @@ terminal (i.e. for programmatic use); `--json` / `--human` force either.
 - [`elate screen`](#elate-screen)
 - [`elate menu`](#elate-menu)
 - [`elate pixel`](#elate-pixel)
+- [`elate redraw-check`](#elate-redraw-check)
+- [`elate cpu`](#elate-cpu)
 - [`elate logs`](#elate-logs)
 - [`elate stderr`](#elate-stderr)
 - [`elate wait`](#elate-wait)
@@ -352,15 +354,16 @@ Byte-compile + checkdoc each FILE inside the live session, against its load-path
 
 drive Emacs's native profiler (start/stop/report, or one-shot 'run FORM')
 
-Drive Emacs's native sampling profiler. 'start' begins sampling (--cpu default, --mem allocations, --both), resetting earlier logs and running a GC first (pre-existing garbage is never charged to the window); 'stop' ends it; 'report' renders the collected samples as top functions + a depth-limited calltree (works while profiling and after stop; --cpu/--mem select which collected section to show). 'profile run FORM' does start -> eval FORM (normal eval discipline incl. timeout + backtraces) -> stop -> report in one call. Profiles depend on session history (everything the session ran is in the samples) -- profile in a fresh throwaway session for authoritative numbers, like lint.
+Drive Emacs's native sampling profiler. 'start' begins sampling (--cpu default, --mem allocations, --both), resetting earlier logs and running a GC first (pre-existing garbage is never charged to the window); 'stop' ends it; 'report' renders the collected samples as top functions + a depth-limited calltree (works while profiling and after stop; --cpu/--mem select which collected section to show). 'profile run FORM' does start -> eval FORM (normal eval discipline incl. timeout + backtraces) -> stop -> report in one call. 'profile native' samples the C side instead (macOS): inclusive time per C function on the main thread over the next --secs seconds, whatever Emacs does then. Profiles depend on session history (everything the session ran is in the samples) -- profile in a fresh throwaway session for authoritative numbers, like lint.
 
-- `{start,stop,report,run}`
+- `{start,stop,report,run,native}`
 - `[form]` -- for 'run': the elisp form to profile
 - `--cpu` -- sample CPU time (SIGPROF; the default)
 - `--mem` -- sample memory allocations
 - `--both` -- CPU and memory together
 - `--depth N` -- report/run: calltree depth limit (default 6, max 20)
 - `--timeout SECS` -- run: eval timeout (default 15)
+- `--secs N` -- native: how long to sample (default 5)
 - mutually exclusive: `--cpu | --mem | --both`
 
 ## elate bench
@@ -509,6 +512,22 @@ Capture the frame and report the color at X,Y in frame pixels (logical pixels fr
 - `x`
 - `y`
 - `--window BUFFER` -- coordinates relative to the body of the window showing BUFFER (default: the selected window)
+
+## elate redraw-check
+
+compare the frame with a full redraw of it (gui only)
+
+Find stale display: picture the selected frame after a redisplay, after a second one, and after redraw-frame. 'stale' (the redraw changed something) exits 1. 'late' (the second redisplay did) exits 1 where Emacs has gpu-capture-frame, which takes all three without letting timers run and works off screen and on a locked Mac; with ordinary screenshots it can be an animation and is only reported, and a change right before the redraw can look stale. A difference comes with its bounding box in frame pixels, whether a window start moved, and the pictures. Needs elate[image].
+
+(no arguments)
+
+## elate cpu
+
+CPU time the session uses while left alone
+
+Measure the CPU time of Emacs and of each process it started over the next --secs seconds, without sending the session anything: what its timers and process output cost. Children that end meanwhile count too.
+
+- `--secs N` (default: 5) -- how long to measure (default 5)
 
 ## elate logs
 

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -75,3 +77,22 @@ class ScreenshotError(ElateError):
 
 class UsageError(ElateError):
     """A usage mistake (wrong context or arguments). Maps to CLI exit 2."""
+
+
+class NotRunnable(ElateError):
+    """A scenario or start rejected before any Emacs was launched for it.
+
+    Maps to CLI exit 2, with the usual JSON error on stdout.
+    """
+
+
+@contextlib.contextmanager
+def rejecting() -> Iterator[None]:
+    """Raise the ElateErrors of the body (or decorated function) as
+    NotRunnable."""
+    try:
+        yield
+    except NotRunnable:
+        raise
+    except ElateError as exc:
+        raise NotRunnable(str(exc)) from exc

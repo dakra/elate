@@ -17,8 +17,7 @@ agents on one machine
   only your own instead (see "Several agents" below).
 - Most commands need `-s NAME` **before** the subcommand: `elate -s s eval …`.
 - The sandbox `$HOME` is fake: create fixture files via `eval`
-  (`(with-temp-file "~/f" …)`) so nothing touches the real home. There is
-  **no network** inside the sandbox. For files a **subprocess** needs at
+  (`(with-temp-file "~/f" …)`) so nothing touches the real home. For files a **subprocess** needs at
   spawn (e.g. shell rc files for shell-integration tests), use
   `start --home-seed DIR` — it copies a fixture tree into the fake `$HOME`
   *before* Emacs launches, keeping isolation (don't point `HOME` at a real
@@ -48,6 +47,36 @@ agents on one machine
   files. Use `--config clean-install --load pkg.el` to instead **install**
   the package for real (autoloads, Package-Requires, byte-compilation
   verified; see RECIPES.md).
+
+### Loading a real config
+
+Only `$HOME` and the XDG directories are replaced. The network, the package
+archives (except in `clean-install`), the environment (`SSH_AUTH_SOCK`, …)
+and the user's running programs are within reach, so a real config can act
+on them: it can download packages, and a terminal that asks auth-source for
+a password reaches a running password manager.
+Turn such lookups off before the config loads, in a file of your own:
+
+```sh
+cat > init.el <<'EOF'
+(advice-add 'auth-source-search :override #'ignore)
+(load "/path/to/real/init.el")
+EOF
+uvx elate start --name real --init-file init.el
+```
+`--eval` is too late for this: it runs after the init file.
+
+### A start that fails
+
+- Emacs gives up early: the error names the cause (`startup error`, the
+  signal, a crash report).
+- `agent did not come up within 30s`: Emacs runs but hangs. The error says
+  whether it is in the Lisp debugger, a native dialog or a minibuffer
+  prompt, and lists the main thread's C functions; `startup-sample.txt` in
+  the sandbox's `log` directory has all threads.
+- `Emacs cannot compile native code`: the session works, but advice on C
+  functions does not reach natively compiled callers. Repair the compiler,
+  or accept that with `--allow-init-error`.
 
 ## Stopping, sandboxes, and disk
 

@@ -95,6 +95,22 @@ _MACOS_NO_REOPEN_FORM = (
     "(lambda (_) (pop command-line-args-left))) command-switch-alist)")
 
 
+def _agent_form(session_dir: Path) -> str:
+    """Elisp that loads the agent and opens the session's socket.
+
+    An error here would leave Emacs in a debugger nothing can reach yet:
+    record it for the controller and exit instead.
+    """
+    # One line: it can be a command-line argument, and `ps` is read by line.
+    return (
+        "(condition-case err (let ((debug-on-error nil)) "
+        f"(load {elisp_string(str(agent_el_path()))} nil t) "
+        "(elate-agent-init)) (error "
+        "(write-region (concat (error-message-string err) \"\\n\") nil "
+        f"{elisp_string(str(session_dir / 'init-error'))} 'append 'silent) "
+        "(kill-emacs 1)))")
+
+
 def create_dirs(session_dir: Path) -> dict[str, Path]:
     """Create the sandbox directory tree; return the named subdirs."""
     dirs = {
@@ -281,7 +297,6 @@ def build_sandbox(
     # a missing file fails before Emacs is launched.
     startup_files = ([_validated_eval_file(p) for p in eval_files]
                      + [_resolve_profile(n) for n in profiles])
-    agent = agent_el_path()
     set_session_dir = f"(setq elate-session-dir {elisp_string(str(session_dir))})"
 
     ui_args = ["-nw"] if ui == "tty" else []
@@ -303,7 +318,7 @@ def build_sandbox(
         # in <session>/init-error (surfaced by `elate start`) instead of
         # silently dropping the session into the debugger.
         args = [*ui_args, "-Q", "--eval", set_session_dir,
-                "-l", str(agent), "--eval", "(elate-agent-init)"]
+                "--eval", _agent_form(session_dir)]
         if placement:
             args += ["--eval", placement]
         if ui == "gui":
@@ -334,10 +349,7 @@ def build_sandbox(
     if config in ("minimal", "clean-install"):
         lines.append(_MINIMAL_DEFAULTS)
     # Agent first, so the semantic channel is up even if user code errors.
-    lines += [
-        f"(load {elisp_string(str(agent))} nil t)",
-        "(elate-agent-init)",
-    ]
+    lines.append(_agent_form(session_dir))
     if placement:
         lines.append(placement)
     # User-supplied startup code runs inside elate-guard: errors land in

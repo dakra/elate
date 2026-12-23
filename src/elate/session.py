@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import dataclasses
 import fnmatch
 import json
@@ -13,8 +14,11 @@ import shlex
 import shutil
 import signal
 import sys
+import tempfile
+import threading
 import time
 import urllib.parse
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Sequence
@@ -24,6 +28,7 @@ from .errors import (
     ClientMissing,
     ElateError,
     EvalTimeout,
+    NotRunnable,
     RpcError,
     SessionDead,
     SessionExists,
@@ -31,6 +36,7 @@ from .errors import (
     TransportError,
     UsageError,
     WaitTimeout,
+    rejecting,
 )
 from .paths import sessions_root
 from .raw import SESSION as TMUX_SESSION, RawChannel
@@ -544,14 +550,16 @@ def _resolve_emacs(emacs: str | None) -> tuple[str, str]:
     """Resolve the emacs binary and a matching emacsclient."""
     emacs_path = emacs or shutil.which("emacs")
     if not emacs_path:
-        raise ElateError("no emacs binary found (use --emacs PATH)")
+        raise NotRunnable("no emacs binary found (use --emacs PATH)")
     emacs_path = str(Path(emacs_path).expanduser())
+    if not shutil.which(emacs_path):
+        raise NotRunnable(f"not an executable emacs binary: {emacs_path}")
     sibling = Path(emacs_path).parent / "emacsclient"
     if sibling.is_file():
         return emacs_path, str(sibling)
     client = shutil.which("emacsclient")
     if not client:
-        raise ElateError("no emacsclient found next to emacs or on PATH")
+        raise NotRunnable("no emacsclient found next to emacs or on PATH")
     return emacs_path, client
 
 
@@ -605,7 +613,7 @@ def start_session(
     background: bool | None = None,
 ) -> Session:
     if ttl is not None and ttl < 30:
-        raise ElateError(
+        raise NotRunnable(
             f"implausible --ttl {ttl:g}s (minimum 30s): the TTL is an idle "
             "deadline after which the session is stopped AND purged")
     if owner is None:
@@ -613,27 +621,28 @@ def start_session(
     if name is None:
         name = _free_name()
     if not _NAME_RE.match(name):
-        raise ElateError(f"invalid session name: {name!r}")
+        raise NotRunnable(f"invalid session name: {name!r}")
     if env:
-        sandbox.validate_env(env)
+        with rejecting():
+            sandbox.validate_env(env)
     if cols < 10 or rows < 4:
         # Same bounds as resize_session; without this, sizes like 0x0
         # reach tmux/the frame code and die with a cryptic boot error.
-        raise ElateError(f"implausible size {cols}x{rows} (minimum 10x4)")
+        raise NotRunnable(f"implausible size {cols}x{rows} (minimum 10x4)")
     if ui not in ("tty", "gui"):
-        raise ElateError(f"unknown ui {ui!r} (use 'tty' or 'gui')")
+        raise NotRunnable(f"unknown ui {ui!r} (use 'tty' or 'gui')")
     if headless and ui != "gui":
-        raise ElateError("--headless requires --ui gui")
+        raise NotRunnable("--headless requires --ui gui")
     if (monitor is not None or position is not None or background) \
             and ui != "gui":
-        raise ElateError("--monitor/--position/--background require --ui gui")
+        raise NotRunnable("--monitor/--position/--background require --ui gui")
     if isinstance(monitor, str):
         if not monitor.strip():
-            raise ElateError("--monitor needs a name or an index")
+            raise NotRunnable("--monitor needs a name or an index")
         if monitor.strip().isdigit():
             monitor = int(monitor)
     if isinstance(monitor, int) and monitor < 0:
-        raise ElateError(f"--monitor index must be >= 0, got {monitor}")
+        raise NotRunnable(f"--monitor index must be >= 0, got {monitor}")
     if background is None:
         background = ui == "gui" and os.environ.get(
             "ELATE_GUI_BACKGROUND", "") not in ("", "0")
@@ -664,29 +673,30 @@ def start_session(
         # load-path inject", and a quiet downgrade would fake-pass
         # exactly the checks those modes exist for.
         if config not in ("minimal", "init-file"):
-            raise ElateError(
+            raise NotRunnable(
                 f"an init file conflicts with config {config!r}: an init "
                 "file implies config 'init-file'; drop one of the two")
         config = "init-file"
     session_dir.mkdir(parents=True)
 
     try:
-        emacs_args = sandbox.build_sandbox(
-            session_dir,
-            config=config,
-            init_file=init_file,
-            loads=loads,
-            requires=requires,
-            evals=evals,
-            eval_files=eval_files,
-            profiles=profiles,
-            home_seed=home_seed,
-            ui=ui,
-            cols=cols,
-            rows=rows,
-            monitor=monitor,
-            position=position,
-        )
+        with rejecting():
+            emacs_args = sandbox.build_sandbox(
+                session_dir,
+                config=config,
+                init_file=init_file,
+                loads=loads,
+                requires=requires,
+                evals=evals,
+                eval_files=eval_files,
+                profiles=profiles,
+                home_seed=home_seed,
+                ui=ui,
+                cols=cols,
+                rows=rows,
+                monitor=monitor,
+                position=position,
+            )
         if ui == "tty":
             # tmux options must be in place before the pane is created, so
             # an instantly crashing Emacs still leaves a post-mortem pane.
@@ -781,6 +791,9 @@ def _boot_tty(sess: Session, emacs_args: list[str], tmux_conf: Path) -> None:
         sess.status = "failed"
         sess.save()
         crash = _crash_report(raw)
+        info = raw.pane_info()
+        exc = ElateError(f"{exc}" + _startup_diagnosis(
+            sess, exc, int(info["pane_pid"] or 0) if info else None))
         stderr_tail = gui.log_tail(sess.stderr_log_path, lines=20)
         sess.log("start-failed", error=str(exc), crash=crash, stderr=stderr_tail)
         raw.kill_server()
@@ -795,6 +808,39 @@ def _boot_tty(sess: Session, emacs_args: list[str], tmux_conf: Path) -> None:
 
     sess.emacs_pid = int(info.get("pid") or 0) or None
     sess.emacs_version = info.get("version")
+
+
+class _StartupTimeout(ElateError):
+    """Emacs is running but its agent never answered."""
+
+
+def _startup_diagnosis(sess: Session, exc: ElateError, pid: int | None) -> str:
+    """What is known about a failed start beyond EXC, as message text.
+
+    PID is the process elate launched, which can be a script around Emacs.
+    """
+    from . import diagnostics
+
+    text = ""
+    init_error = sess.init_error()
+    if init_error:
+        text += f"\nstartup error: {init_error}"
+    if not isinstance(exc, _StartupTimeout) or not pid:
+        return text
+    tree = procs.session_tree([pid], str(sess.dir / "scratch"),
+                              sess.created_at, procs.process_table())
+    emacs = [p.pid for p in tree
+             if "emacs" in Path(p.command.split(" ")[0]).name.lower()]
+    sample = diagnostics.sample_process(emacs[0] if emacs else pid, secs=1)
+    if not sample["available"]:
+        return text + f"\nno native stack: {sample['reason']}"
+    path = sess.dir / "log" / "startup-sample.txt"
+    path.write_text(sample["backtrace"] + "\n", encoding="utf-8")
+    stack = diagnostics.main_stack(sample)
+    text += f"\nEmacs is still running; {diagnostics.blocked_in(stack)}. "
+    return (f"{text}Native stack, innermost first: "
+            f"{' < '.join(diagnostics.emacs_frames(stack)[:-16:-1])}\n"
+            f"(all threads: {path})")
 
 
 def _exit_reason(sess: Session, returncode: int) -> str:
@@ -873,11 +919,9 @@ def _boot_gui(sess: Session, emacs_args: list[str]) -> None:
         error = str(exc)
         if proc is not None and proc.returncode:
             error += _exit_reason(sess, proc.returncode)
+        error += _startup_diagnosis(sess, exc, sess.emacs_pid)
         sess.log("start-failed", error=error, crash=crash)
-        gui.terminate_pid(sess.emacs_pid, identity=sess.emacs_identity,
-                          comm_hint="emacs")
-        gui.terminate_pid(sess.xvfb_pid, identity=sess.xvfb_identity,
-                          comm_hint="xvfb")
+        _force_cleanup(sess)
         raise ElateError(
             f"session {sess.name!r} failed to start: {error}\n"
             f"GUI process log tail:\n{crash}"
@@ -937,7 +981,7 @@ def _wait_for_agent(sess: Session, alive, timeout: float = STARTUP_TIMEOUT) -> N
         if not alive():
             raise ElateError("Emacs exited during startup")
         time.sleep(0.1)
-    raise ElateError(f"agent did not come up within {timeout:g}s")
+    raise _StartupTimeout(f"agent did not come up within {timeout:g}s")
 
 
 def _crash_report(raw: RawChannel) -> str:
@@ -1724,6 +1768,106 @@ def lint_files(
 
 # ---------------------------------------------------------------------------
 # Profiler & benchmark (Phase 6)
+
+_TOUCH_EVERY = 5.0
+
+
+@contextlib.contextmanager
+def _kept_active(sess: Session) -> Iterator[None]:
+    """Keep SESS from looking idle to the --ttl reaper during the body."""
+    done = threading.Event()
+
+    def touch() -> None:
+        while not done.wait(_TOUCH_EVERY):
+            sess.touch_activity()
+
+    sess.touch_activity()
+    threading.Thread(target=touch, daemon=True).start()
+    try:
+        yield
+    finally:
+        done.set()
+
+
+def cpu_usage(sess: Session, secs: float) -> dict[str, Any]:
+    """CPU time SESS uses during the next SECS seconds, per process.
+
+    Nothing is sent to the session meanwhile. "ended_children_cpu_seconds"
+    is what a process's children used that ended in that time (known once
+    it has waited for them). "unreadable" lists processes of other users.
+    """
+    known = session_processes(sess, include_emacs=True)
+    began = time.monotonic()
+    before = {p.pid: procs.cpu_seconds(p.pid) for p in known}
+    with _kept_active(sess):
+        time.sleep(secs)
+    after = {p.pid: procs.cpu_seconds(p.pid) for p in known}
+    elapsed = time.monotonic() - began
+    now = {p.pid: p for p in session_processes(sess, include_emacs=True)}
+    if sess.emacs_pid not in now:
+        raise SessionDead(f"session {sess.name!r} ended while measuring")
+    # What a child had used before the start is in its parent's count too.
+    earlier: dict[int, float] = {}
+    for p in known:
+        if p.pid not in now and before[p.pid]:
+            earlier[p.ppid] = earlier.get(p.ppid, 0.0) + sum(before[p.pid])
+    rows, unreadable = [], []
+    for p in now.values():
+        used = after[p.pid] if p.pid in after else procs.cpu_seconds(p.pid)
+        if used is None:
+            unreadable.append({"pid": p.pid, "command": p.command[:200]})
+            continue
+        own, ended = before.get(p.pid) or (0.0, 0.0)
+        own = used[0] - own
+        ended = max(0.0, used[1] - ended - earlier.get(p.pid, 0.0))
+        rows.append({"pid": p.pid, "emacs": p.pid == sess.emacs_pid,
+                     "cpu_seconds": round(own, 4),
+                     "ended_children_cpu_seconds": round(ended, 4),
+                     "percent": round(100 * own / elapsed, 2),
+                     "command": p.command[:200]})
+    return {"secs": round(elapsed, 3),
+            "emacs_cpu_seconds": next(r["cpu_seconds"] for r in rows
+                                      if r["emacs"]),
+            "total_cpu_seconds": round(sum(
+                r["cpu_seconds"] + r["ended_children_cpu_seconds"]
+                for r in rows), 4),
+            "processes": sorted(rows, key=lambda r: -r["cpu_seconds"]),
+            "unreadable": unreadable}
+
+
+NATIVE_PROFILE_FUNCTIONS = 60
+
+
+def profile_native(sess: Session, secs: int) -> dict[str, Any]:
+    """Time per C function on SESS's main thread over SECS seconds (macOS).
+
+    Inclusive: a function's samples contain those of everything it called.
+    The complete output of ``sample`` stays in the sandbox ("file").
+    """
+    from . import diagnostics
+
+    if sys.platform != "darwin":
+        raise ElateError("profile native needs macOS's `sample`; on Linux "
+                         f"try `perf record -g -p {sess.emacs_pid}`")
+    with _kept_active(sess):
+        sample = diagnostics.sample_process(sess.emacs_pid, secs)
+    if not sample["available"]:
+        raise ElateError(f"cannot sample Emacs: {sample['reason']}")
+    fd, path = tempfile.mkstemp(prefix="native-profile-", suffix=".txt",
+                                dir=sess.dir / "log")
+    with os.fdopen(fd, "w", encoding="utf-8") as out:
+        out.write(sample["backtrace"] + "\n")
+    total, nodes = diagnostics.main_thread(sample["backtrace"])
+    if not nodes:
+        raise ElateError(f"no main thread in the output of `sample`: {path}")
+    rows = diagnostics.inclusive(nodes)
+    return {"mode": "native", "secs": secs, "samples": total,
+            "functions": [{"name": name, "image": image, "samples": n,
+                           "percent": round(100 * n / total, 1)}
+                          for name, image, n in rows[:NATIVE_PROFILE_FUNCTIONS]],
+            "functions-truncated": len(rows) > NATIVE_PROFILE_FUNCTIONS,
+            "file": path}
+
 
 # CLI/MCP spelling -> profiler.el mode symbol.
 PROFILE_MODES = {"cpu": "cpu", "mem": "mem", "both": "cpu+mem"}

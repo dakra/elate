@@ -42,7 +42,10 @@ A scenario script is a **JSON** file (deliberately not YAML: zero extra
 dependency, every other elate surface already speaks JSON), or the same
 structure as an s-expression `.eld` file (below), describing a
 whole interaction — session config, steps, assertions — that `elate run`
-executes against a fresh throwaway session and turns into an exit code.
+executes against a fresh throwaway session and turns into an exit code: 0
+passed, 1 failed, 2 rejected before any Emacs ran (a missing file or `--set`
+variable, a malformed step, an unknown variant, no such Emacs). `matrix`
+exits 2 if that is true of every combo.
 That makes a script a regression test and the CI entry point.
 
 ```json
@@ -358,6 +361,7 @@ Failure semantics:
 | `eval` | elisp form; passes when it evaluates without error to non-`nil` (the catch-all) | `timeout` (10); `buffer` (name; default: the selected window's buffer) |
 | `snapshot` | a name string, or `{"name", "of"}` — compare the current render against a committed golden (see below) | — |
 | `pixel` | `{"x", "y", "color": "#rrggbb"}` plus `tolerance` (max per-channel difference, 0–255, default 0) and `window` (`true` or a buffer: x/y relative to that window's body) — GUI only, needs `elate[image]`; captures are converted to sRGB, so a tolerance of ~4 absorbs rounding | — |
+| `redraw` | `true` — a full redraw changes nothing on the frame (see "Stale display" in GUI.md); GUI only, needs `elate[image]` | — |
 
 `tests`/`lint_clean` need a preceding `test`/`lint` step in the same run.
 

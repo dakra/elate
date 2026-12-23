@@ -28,6 +28,35 @@ Fixes from testing a macOS (NS) Emacs build with GUI sessions.
 - `session.json` is replaced in one step, so a command that reads it while
   another one writes it no longer fails with "corrupt session registry".
 
+Starts that hang, stale display, and CPU time, from testing Emacs and
+Ghostel with GUI sessions.
+
+- **An Emacs that cannot compile native code no longer hangs at startup.**
+  elate advises a few C functions, which needs the compiler; the debugger
+  that opened when it failed was out of reach. `start` reports the compiler's
+  message as `init_error`, and the session works.
+- **A start that times out says what Emacs is doing**: in the Lisp debugger,
+  a native dialog or a minibuffer prompt, with the main thread's native
+  stack. An error while elate sets up its own socket ends the start at once.
+- **`run`, `matrix` and `start` exit with 2 when they are rejected before any
+  Emacs is launched** (an unknown template variable, a missing file, a
+  malformed step, options that do not fit, no such Emacs) instead of 1, which
+  means that something failed. The JSON error stays on stdout.
+- A GUI start that fails also stops an Emacs whose launcher script did not
+  `exec` it.
+- **`redraw-check`** (MCP `elate_redraw_check`, `{"assert": {"redraw":
+  true}}`) compares a GUI frame with a full redraw of it and reports stale
+  or late display with its bounding box. It uses `gpu-capture-frame` where
+  Emacs has it, which also works off screen and on a locked Mac.
+- **`cpu --secs N`** (MCP `elate_cpu`): the CPU time of Emacs and its child
+  processes while the session is left alone.
+- **`profile native`** (macOS): inclusive time per C function on the main
+  thread.
+- On Linux, `ps` no longer leaves out Emacs, or a process started right
+  after it, when the system reports its start time a second early.
+- The docs no longer claim that a session has no network; SESSIONS.md says
+  what a real config can reach.
+
 Scenario runs that fail faster and say why, from about 1,250 calls of agents
 working on other packages.
 

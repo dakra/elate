@@ -83,8 +83,8 @@ uvx elate --human -s s list | less              # force the table even when pipe
 Parse the JSON — don't scrape the human table (`eval --json` gives `value`,
 `value-length`, `truncated`, `error`, `backtrace`, `messages`). Errors embed a
 state snapshot so you see *why*. Exit codes: **0** success, **1** error (elisp
-errors, test failures, lint findings), **2** CLI usage error, **3** `wait`
-timeout. Branch on them in shell loops — `elate -s s eval '(my-check)' &&
+errors, test failures, lint findings), **2** CLI usage error, or a scenario
+or `start` rejected before any Emacs ran, **3** `wait` timeout. Branch on them in shell loops — `elate -s s eval '(my-check)' &&
 next-step` needs no output parsing at all.
 
 **Don't double-parse eval results.** By default eval's `value` is the
@@ -194,4 +194,12 @@ stop afterwards. Exit 1 on any finding.
 ```sh
 uvx elate -s s profile run '(my-pkg-heavy)' --timeout 30   # start→eval→stop→report
 uvx elate -s s bench '(my-pkg-parse s)' -n 100
+uvx elate -s s cpu --secs 10               # CPU time of Emacs and its children
+uvx elate -s s profile native --secs 5     # macOS: time per C function
 ```
+`profile run` and `bench` measure a Lisp form. `cpu` measures the session
+left alone, which is what timers and process output cost; compare
+`emacs_cpu_seconds` between two versions, or `total_cpu_seconds` to include
+child processes, also those that ended meanwhile. `profile native` shows where the C
+side spends the main thread's time (redisplay, GC, process input), each
+function with everything it called.

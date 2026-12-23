@@ -115,7 +115,7 @@ uvx elate stop fresh
 
 - Accepts what `package-install-file` accepts: an `.el` file, a package
   tar, or a package directory.
-- The sandbox has **no network** and `package-archives` is nil: missing
+- There are no package archives (`package-archives` is nil): missing
   dependencies fail the install with one clear `init_error` naming each.
 - Per-package byte-compile warnings surface in `info` under `installed`.
 - In a scenario script it is just

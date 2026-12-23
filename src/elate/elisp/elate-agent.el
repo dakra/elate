@@ -90,6 +90,25 @@ its own handlers."
         (elate--in-request t))
     (apply fn args)))
 
+(defvar native-comp-enable-subr-trampolines)
+
+(defun elate--advise-primitive (symbol function)
+  "Add FUNCTION as :around advice to the C primitive SYMBOL.
+Emacs compiles a trampoline for that.  If it cannot, record why as an
+init error and turn trampolines off: the advice then applies except for
+calls from natively compiled Lisp."
+  (condition-case err
+      (let ((debug-on-error nil))
+        (advice-add symbol :around function))
+    (error
+     (elate--record-init-error
+      (list 'error
+            (format "Emacs cannot compile native code, so advice on C \
+functions such as `%s' does not reach natively compiled callers: %s"
+                    symbol (error-message-string err))))
+     (setq native-comp-enable-subr-trampolines nil)
+     (advice-add symbol :around function))))
+
 (defun elate-agent-init ()
   "Start the per-session server.el socket inside the sandbox."
   (unless elate-session-dir
@@ -110,10 +129,10 @@ its own handlers."
     (when (fboundp fn)
       (advice-add fn :around #'elate--call-sans-debugger)))
   ;; Native menus/dialogs would block the session in their own event loop.
-  (advice-add 'x-popup-menu :around #'elate--intercept-x-popup-menu)
-  (advice-add 'x-popup-dialog :around #'elate--intercept-x-popup-dialog)
-  (advice-add 'yes-or-no-p :around #'elate--intercept-yes-or-no-p)
-  (advice-add 'message-box :around #'elate--intercept-message-box)
+  (elate--advise-primitive 'x-popup-menu #'elate--intercept-x-popup-menu)
+  (elate--advise-primitive 'x-popup-dialog #'elate--intercept-x-popup-dialog)
+  (elate--advise-primitive 'yes-or-no-p #'elate--intercept-yes-or-no-p)
+  (elate--advise-primitive 'message-box #'elate--intercept-message-box)
   (advice-add 'make-frame :around #'elate--title-new-frame)
   (elate--route-menu-keys)
   (server-start))
@@ -1117,6 +1136,41 @@ X11 reports window ids as decimal strings; JSON consumers get ints."
         :body-edges (vconcat (if graphic
                                  (window-absolute-body-pixel-edges win)
                                (window-edges win t)))))
+
+(defun elate--redisplay (full)
+  "Redisplay the selected frame, redrawing all of it first if FULL.
+Return what each of its windows shows, as (START HSCROLL VSCROLL)."
+  (unless (eq (frame-visible-p (selected-frame)) t)
+    (error "The frame is iconified or invisible, so Emacs does not draw it"))
+  (when full (redraw-frame))
+  (redisplay t)
+  (vconcat (mapcar (lambda (w)
+                     (vector (window-start w) (window-hscroll w)
+                             (window-vscroll w t)))
+                   (window-list nil 'no-mini))))
+
+(defun elate--rpc-redraw-step (full)
+  "Redisplay the selected frame, completely if FULL."
+  (list :starts (elate--redisplay full)))
+
+(defun elate--rpc-redraw (first second redrawn)
+  "Capture the frame after two redisplays and after a complete redraw.
+FIRST, SECOND and REDRAWN are the PNG files to write.  :captured is
+false, and there is no redisplay, if `gpu-capture-frame' does not exist
+or cannot capture this frame."
+  (if (not (and (fboundp 'gpu-capture-frame) (gpu-capture-frame first)))
+      (list :captured :false)
+    (let (starts)
+      (dolist (file (list first second redrawn))
+        (push (elate--redisplay (equal file redrawn)) starts)
+        (unless (gpu-capture-frame file)
+          (error "`gpu-capture-frame' wrote no picture")))
+      (list :captured t :starts (vconcat (nreverse starts))))))
+
+(defun elate--rpc-blink-cursor (on)
+  "Turn cursor blinking ON or off; report what it :was."
+  (prog1 (list :was (elate--jbool (bound-and-true-p blink-cursor-mode)))
+    (blink-cursor-mode (if on 1 -1))))
 
 (defun elate--rpc-window-info ()
   "Per-frame window-system ids and pixel geometry, selected frame first.
@@ -3363,8 +3417,8 @@ it (REVIEW-CI1 finding 1, verified live on 31.0.90)."
 PATH is an .el file, a package tar, or a package directory; the
 install goes through `package-install-file', so autoload generation,
 Package-Requires handling, and byte-compilation of the installed copy
-are exercised exactly as for a user install.  The sandbox has no
-network and `package-archives' is nil, so dependencies that are not
+are exercised exactly as for a user install.
+`package-archives' is nil, so dependencies that are not
 built in (or already installed here) cannot be fetched: they are
 detected up front and signalled as one clear error naming every
 missing dependency.  Byte-compile warnings produced during the install
@@ -3377,7 +3431,7 @@ to <session>/clean-install.json for `elate info'."
          (name (package-desc-name desc))
          (missing (elate--missing-deps desc)))
     (when missing
-      (error "elate: cannot clean-install %s: missing dependencies (the sandbox has no network, package-archives is nil): %s"
+      (error "elate: cannot clean-install %s: missing dependencies (clean-install has no package archives to fetch them from): %s"
              name (string-join missing ", ")))
     (let ((log-buf (get-buffer-create byte-compile-log-buffer))
           (delayed-before (bound-and-true-p delayed-warnings-list))

@@ -264,8 +264,8 @@ elate --json -s demo lint my-pkg.el     # [{file, tool, line, col, severity, mes
   stay compile-local.) Use a fresh session for an authoritative lint.
 - Not included (documented in the JSON `notes`): native-comp warnings
   (native compilation is asynchronous; its warnings would race the run)
-  and package-lint (it needs the package archives; the sandbox
-  deliberately has no network access).
+  and package-lint (it needs a package archive index; opt in with
+  `--package-lint`).
 
 ## Profiling
 
@@ -579,7 +579,9 @@ elate --human -s demo list | less             # force the table even when piped
 ```
 
 Exit codes: `0` success, `1` error (including elisp errors from `eval`),
-`2` command-line usage error, `3` `wait` timeout.
+`2` command-line usage error, or a scenario or `start` rejected before any
+Emacs was launched (a missing file, an unknown variable, no such Emacs), `3`
+`wait` timeout.
 
 ## Scenario scripts & `elate run`
 
@@ -1209,11 +1211,13 @@ responses embed a compact state snapshot so the model sees why):
 | `elate_eval` | elisp eval with value, *Messages* delta, error + backtrace; `json_result` returns the value as real JSON instead of a printed sexp (fallback flagged by `value-encoding`); `file` + `defun` evaluates one named definition, `rev` takes the file from a git revision |
 | `elate_test` | interactive ERT run: selector support, per-test status/duration/messages/condition/backtrace; failures are data (`ok` stays true — check `unexpected`) |
 | `elate_lint` | byte-compile + checkdoc by file path: `{file, tool, line, col, severity, message}` items; **executes the file's compile-time code in the session** (see Lint warning above) |
-| `elate_profile` | native profiler: one-shot `run` (start → eval → stop → report) or manual `start`/`stop`/`report`; structured top-function list + depth-limited calltree (cpu samples / mem bytes) |
+| `elate_profile` | native profiler: one-shot `run` (start → eval → stop → report) or manual `start`/`stop`/`report`; structured top-function list + depth-limited calltree (cpu samples / mem bytes); `native` (macOS): inclusive time per C function on the main thread |
+| `elate_cpu` | CPU time of Emacs and its child processes over the next seconds, with the session left alone |
 | `elate_bench` | `benchmark-run-compiled` wrapper: elapsed/mean, GC runs + GC time, `memory-use-counts` allocation deltas; interpreted fallback when the form won't compile |
 | `elate_state` | one-call scene snapshot: window layout tree with visible text and mode lines, buffer/modes/point/region, minibuffer prompt + input + completion candidates, echo area, visible popup kinds, *Messages* tail |
 | `elate_lines` | per-screen-line display geometry of a window: buffer start/end per row, y, height, partial rows, vscroll, text-area edges (cells on a TTY) |
 | `elate_screenshot` | TTY: rendered screen as text (optionally ANSI-colored). GUI: PNG of the Emacs window, returned as MCP image content plus a JSON block with path + dimensions |
+| `elate_redraw_check` | stale display: compares the GUI frame with a full redraw of it; bounding box, whether window starts moved, pictures |
 | `elate_buffer` / `elate_messages` / `elate_echo` | targeted reads (`elate_messages` is cursor-based: only news since the last call); `elate_buffer` takes `props` for face/text-property runs + overlays |
 | `elate_popups` | capture visible popups as text: which-key, transient, hydra, corfu/company, completion-preview, child frames |
 | `elate_faces_at` | faces, overlays, and every text property (with **values**) at a buffer position — by `line`+`col` or `pos`, and `run` adjacent cells in one call; assert a package's own text properties without repeated `get-text-property` evals |
@@ -1257,7 +1261,7 @@ elate stop fresh
   installed via `package-install-file` into a sandbox-local
   `package-user-dir` (`<session>/elpa/`), then activated: autoloads
   generated and loaded, the installed copy byte-compiled.
-- **The sandbox has no network** and `package-archives` is nil, so a
+- **There are no package archives** (`package-archives` is nil), so a
   dependency that is not built in (and not installed earlier in the
   same session) cannot be fetched. Dependencies are checked up front
   against `Package-Requires`; missing ones fail the install with one
