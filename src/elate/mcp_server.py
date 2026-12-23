@@ -366,7 +366,7 @@ def elate_interrupt(
         "elate_debug can show where it was stuck. 'int' sends SIGINT, "
         "which TERMINATES a GUI-only Emacs (no tty frame = quit request, "
         "not C-g) -- a deliberate shutdown, never a recovery. Ignored for "
-        "TTY sessions, which always get raw C-g."))]
+        "TTY sessions, which always get raw C-g first."))]
         = "auto",
 ) -> str:
     """Unblock a wedged-but-alive session without killing it.
@@ -374,7 +374,9 @@ def elate_interrupt(
     The recovery for a session that stopped answering the semantic channel
     (elate_info reports busy) -- e.g. Emacs stuck on a slow synchronous
     call. TTY: raw C-g over tmux (works even when the semantic channel is
-    blocked). GUI (no raw channel): signal Emacs. Prefer this over
+    blocked), then SIGUSR2 if Emacs still does not answer (C-g cannot quit
+    a timer). GUI (no raw channel): signal Emacs. "recovered" says whether
+    Emacs answers afterwards. Prefer this over
     elate_stop when you want to keep the session's accumulated state; for a
     form you already know is slow, raise elate_eval's timeout instead.
     """
@@ -1373,12 +1375,21 @@ def elate_run_script(
         "Keep the fresh session running when the script fails, so you "
         "can inspect it (elate_state / elate_screenshot) -- then "
         "elate_stop it yourself; the response's 'session' field has its "
-        "name. On success the session is always torn down."))] = False,
+        "name. Cleanup groups still run first. On success the session is "
+        "always torn down."))] = False,
     keep_going: Annotated[bool, Field(description=(
-        "Run every step even after a failure instead of stopping at the "
-        "first (a failed run still reports success=false); use for a "
-        "regression matrix that must report every check. A step with "
-        "\"optional\": true never gates the run."))] = False,
+        "Same as on_failure='continue'."))] = False,
+    on_failure: Annotated[
+        Literal["stop", "next-group", "continue"] | None,
+        Field(description=(
+            "What a failed step does: 'stop' the run, skip to the "
+            "'next-group' (every group still gets a verdict), or 'continue' "
+            "with every step. Default: the \"on_failure\" of the scenario's "
+            "or project config's \"defaults\", else 'stop'. Skipped steps "
+            "are reported as not-run, and the run fails in every mode. A "
+            "group with \"role\": \"cleanup\" runs even after a stop; a "
+            "failure in one with \"role\": \"setup\" always ends the run. "
+            "A step with \"optional\": true never gates."))] = None,
     no_purge: Annotated[bool, Field(description=(
         "On success, keep the throwaway sandbox on disk (stopped) instead of "
         "removing it. By default a successful run purges its sandbox; a "
@@ -1431,11 +1442,12 @@ def elate_run_script(
     "session" config (deliberate: lint executes compile-time code and
     lint/test results depend on session history, so only a fresh session
     gives reproducible verdicts), executes the steps in order, and (by
-    default) stops at the first failure -- pass keep_going to run them
-    all. Script failures are data, not tool errors: the
+    default) stops at the first failure -- on_failure changes that.
+    Script failures are data, not tool errors: the
     response stays ok=true -- judge the run by "success" and the
     per-step "steps" list (a failed step embeds the error and a state
-    snapshot; later steps are recorded as not-run). A run whose session
+    snapshot; later steps are recorded as not-run). "result_file" of a
+    failed run also holds the whole screen of each failed step. A run whose session
     startup eval signalled an error fails with no steps run (set
     "allow_init_error": true in the script's "session" block to run
     anyway). ok=false means the script could not run at all
@@ -1458,7 +1470,8 @@ def elate_run_script(
         result = SC.run_scenario(sc, base_dir=base, emacs=emacs,
                                retries=retries, scale=timeout_scale,
                                keep_on_failure=keep_on_failure,
-                               keep_going=keep_going,
+                               on_failure=on_failure or (
+                                   "continue" if keep_going else None),
                                purge=not no_purge,
                                deadline=time.monotonic() + timeout,
                                origin="mcp",

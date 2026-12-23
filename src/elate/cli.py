@@ -13,7 +13,7 @@ import shlex
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 from . import __version__, eld, install, session as S
 from .errors import (
@@ -81,6 +81,21 @@ def _add_policy_args(sp: argparse.ArgumentParser) -> None:
                          "fresh sessions; one that then passes is reported "
                          "FLAKY (not FAIL), with every attempt's sandbox "
                          "kept and listed under attempts")
+    mode = sp.add_mutually_exclusive_group()
+    mode.add_argument("--on-failure", choices=("stop", "next-group",
+                                               "continue"),
+                      help="what a failed step does: stop the run, skip to "
+                           "the next group (every group still gets a "
+                           "verdict), or continue with every step; default: "
+                           "the \"on_failure\" of the scenario's or project "
+                           "config's \"defaults\", else stop. Skipped steps "
+                           "are reported as not run, and the run fails in "
+                           "every mode. Groups with \"role\": \"cleanup\" "
+                           "run even after a stop. Per-step \"optional\": "
+                           "true never gates.")
+    mode.add_argument("--keep-going", action="store_const", const="continue",
+                      dest="on_failure",
+                      help="same as --on-failure continue")
     sp.add_argument("--timeout-scale", type=float, metavar="F",
                     help="multiply every step and wait timeout by F (0.1-20) "
                          "for loaded machines and CI; default "
@@ -293,12 +308,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="unblock a wedged session (raw C-g / signal) without stopping it",
         description="Poke a busy-but-alive session without killing it. TTY: "
                     "send raw C-g over tmux (works even when the semantic "
-                    "channel is blocked). GUI (no raw channel): signal Emacs "
+                    "channel is blocked), and if Emacs still does not answer "
+                    "(C-g cannot quit a timer) SIGUSR2 as for a GUI. GUI (no raw channel): signal Emacs "
                     "-- --signal auto (default) breaks the running code into "
                     "the Lisp debugger with SIGUSR2, then unwinds it back to "
                     "top level once the semantic channel answers (the "
-                    "C-g-like recovery; result carries recovered/depth_after)"
-                    ". --signal usr2 only enters the debugger, so `debug "
+                    "C-g-like recovery). The result's recovered says whether "
+                    "Emacs answers afterwards, depth_after at which recursion "
+                    "depth. --signal usr2 only enters the debugger, so `debug "
                     "show` can reveal where it was stuck. --signal int sends "
                     "SIGINT, which TERMINATES a GUI-only Emacs (no tty frame "
                     "= quit request, not C-g) -- a deliberate shutdown, "
@@ -1175,12 +1192,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--keep-on-failure", action="store_true",
                     help="keep the fresh session running when the run "
                          "fails (inspect it with state/screenshot, then "
-                         "stop it)")
-    sp.add_argument("--keep-going", action="store_true",
-                    help="run every step even after a failure instead of "
-                         "stopping at the first (a failed run still exits "
-                         "non-zero); use for a matrix that must report every "
-                         "check. Per-step \"optional\": true never gates.")
+                         "stop it); cleanup groups still run first")
     sp.add_argument("--emacs", metavar="PATH",
                     help="override the script's emacs binary (CI matrix)")
     sp.add_argument("--update-snapshots", action="store_true",
@@ -1334,7 +1346,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="output format: 'human' (default) the grid with "
                          "failing steps, reasons, and log paths; 'json' the "
                          "structured results; 'junit' JUnit XML (a "
-                         "testsuite per scenario, a testcase per combo). "
+                         "testsuite per scenario, a testcase per combo -- "
+                         "per group of each combo if the scenario has "
+                         "groups). "
                          "Overrides --json/--human.")
     sp.add_argument("--update-snapshots", action="store_true",
                     help="write/overwrite golden snapshots (per Emacs "
@@ -1568,7 +1582,10 @@ def cmd_interrupt(args: argparse.Namespace) -> Result:
     name = _name_arg(args)
     result = S.interrupt_session(name, sig=args.signal)
     human = f"interrupted {name!r} via {result['delivered']}"
-    if result.get("recovered"):
+    if result.get("in_debugger"):
+        human += (" -- Emacs answers, but sits in the Lisp debugger: "
+                  f"`elate -s {name} debug show`, `debug abort`")
+    elif result.get("recovered"):
         after = result.get("depth_after")
         human += (" and unwound to top level" if after == 0
                   else f" and left the debugger (recursion depth {after} -- "
@@ -2766,7 +2783,18 @@ def _step_line(rec: dict[str, Any], total: int) -> str:
     if rec.get("duration") is not None:
         line += f" ({rec['duration']:.2f}s)"
     if rec["status"] == "failed":
-        line += f"\n  error: {rec.get('error')}"
+        label = _step_label(rec)
+        if label:
+            line += f"\n  {label}"
+        line += "\n  error: " + str(rec.get("error")).replace("\n", "\n  ")
+        stuck = rec.get("unresponsive")
+        if stuck:
+            line += "\n  Emacs did not answer"
+            if stuck.get("sample"):
+                line += f" (sample of the process: {stuck['sample']})"
+            if "recovered" in stuck:
+                line += ("; an interrupt got it back" if stuck["recovered"]
+                         else "; an interrupt did not help")
         detail = rec.get("detail") or {}
         if detail.get("diff"):
             line += "\n" + "\n".join(f"  {ln}"
@@ -2776,6 +2804,33 @@ def _step_line(rec: dict[str, Any], total: int) -> str:
                      f"{detail.get('actual_bytes')} bytes; wrote "
                      f"{detail['actual_written']}")
     return line
+
+
+def _step_label(rec: dict[str, Any]) -> str:
+    """"GROUP: COMMENT" of a step record, as far as it has them."""
+    group = f"group {rec['group']}" if rec.get("group") else ""
+    return ": ".join(x for x in (group, rec.get("comment")) if x)
+
+
+def _step_printer(total: int) -> Any:
+    """An on_step callback that prints each step; the first gating failure
+    comes with what was on screen."""
+    shown = False
+
+    def on_step(rec: dict[str, Any]) -> None:
+        nonlocal shown
+        text = _step_line(rec, total)
+        if rec["status"] == "failed" and not rec.get("optional") and not shown:
+            shown = True
+            if rec.get("last_probe_error"):
+                text += ("\n  last probe error: "
+                         + rec["last_probe_error"].replace("\n", "\n  "))
+            if rec.get("screen_tail"):
+                text += "\n  screen:" + "".join(
+                    f"\n    | {ln.rstrip()}" for ln in rec["screen_tail"])
+        print(text, flush=True)
+
+    return on_step
 
 
 def _run_summary(result: dict[str, Any]) -> str:
@@ -2804,8 +2859,7 @@ def _run_summary(result: dict[str, Any]) -> str:
                      f"{': ' + attempt['failed_step'] if attempt.get('failed_step') else ''}"
                      f" (sandbox {attempt['session_dir']})")
     if result.get("groups"):
-        line += "\n" + " · ".join(
-            f"{g['name']}: {g['status']}" for g in result["groups"])
+        line += "\n" + _group_line(result["groups"])
     if result.get("error"):
         line += f"\nerror: {result['error']}"
     elif result.get("init_error"):
@@ -2820,6 +2874,12 @@ def _run_summary(result: dict[str, Any]) -> str:
         # a FAILED run (for post-mortem), or a successful run with --no-purge.
         line += (f"\nsandbox kept: elate -s {result['session']} logs; "
                  f"elate purge {result['session']} (or purge --glob 'run-*')")
+    if result.get("result_file"):
+        line += ("\nstate and screen of each failed step: "
+                 f"{result['result_file']}")
+        if not result.get("kept"):
+            line += ("\nto look at the session itself, rerun with "
+                     "--keep-on-failure (kept as any cleanup group leaves it)")
     return line
 
 
@@ -2861,60 +2921,101 @@ def _step_outcome(rec: dict[str, Any]) -> tuple[str, str]:
     if s == "xfail":
         return "xfail", rec.get("reason", "known failure")
     if s == "not-run":
-        return "notrun", "not run"
+        return "notrun", (f"not run: {rec['reason']}" if rec.get("reason")
+                          else "not run")
     if s == "skipped":
         return "skip", ""
     # Unknown/future status: surface it, never silently green.
     return "fail", f"unknown status {s!r}"
 
 
-def _testcases(result: dict[str, Any]) -> list[tuple[str, str, str]]:
-    """One (name, outcome, message) per test case, in step order.
+class _Case(NamedTuple):
+    name: str
+    outcome: str
+    message: str = ""
+    detail: str = ""  # a group's failed steps
+    duration: float = 0.0
+
+
+def _failure_text(steps: list[dict[str, Any]]) -> str:
+    """One paragraph per record of :func:`script.failed_steps`."""
+    out = []
+    for f in steps:
+        label = f" ({f['comment']})" if f.get("comment") else ""
+        error = f"\n  {f['error']}" if f.get("error") else ""
+        out.append(f"step {f['index']}: {f['summary']}{label}{error}")
+    return "\n".join(out)
+
+
+def _testcases(result: dict[str, Any]) -> list[_Case]:
+    """The test cases of a run, in step order.
 
     A group becomes a single case (emitted at its first step); every
     ungrouped, non-comment step becomes its own case. Comment/marker steps
-    are annotations, not tests.
+    are annotations, not tests. A run that failed outside its steps (say,
+    in the session's startup code) gets a failing case of its own.
     """
+    from . import script as SC
+
     if result.get("status") == "skip":
-        return [(f"scenario: {result.get('name') or 'elate'}", "skip",
-                 result["skip_reason"])]
+        return [_Case(f"scenario: {result.get('name') or 'elate'}", "skip",
+                      result["skip_reason"])]
     groups = result.get("groups") or []
     first = {g["steps"][0]: g for g in groups if g.get("steps")}
     grouped = {i for g in groups for i in g.get("steps", [])}
-    cases: list[tuple[str, str, str]] = []
+    failed = SC.failed_steps(result)
+    cases: list[_Case] = []
     for rec in result.get("steps") or []:
         idx = rec["index"]
         if idx in first:
             g = first[idx]
-            cases.append((f"group: {g['name']}", *_group_outcome(g)))
+            outcome, message = _group_outcome(g)
+            mine = [f for f in failed if f["index"] in g["steps"]]
+            if outcome == "fail" and mine:
+                message = f"step {mine[0]['index']}: {mine[0]['summary']}"
+            cases.append(_Case(f"group: {g['name']}", outcome, message,
+                               _failure_text(mine), g.get("duration") or 0.0))
         elif idx in grouped or rec["status"] == "comment":
             continue
         else:
-            cases.append((f"step {idx}: {rec['summary']}", *_step_outcome(rec)))
+            cases.append(_Case(f"step {idx}: {rec['summary']}",
+                               *_step_outcome(rec),
+                               duration=rec.get("duration") or 0.0))
+    if result.get("error") and not any(c.outcome in _FAIL_KINDS
+                                       for c in cases):
+        cases.append(_Case("run", "fail", result["error"]))
     return cases
+
+
+_FAIL_KINDS = frozenset({"fail", "xpass"})
+
+
+def _junit_case(case: _Case, attrs: str = "", indent: str = "  ",
+                extra: str = "") -> str:
+    """One <testcase>; ATTRS and EXTRA (child elements) go in verbatim."""
+    from xml.sax.saxutils import escape, quoteattr
+
+    message = quoteattr(_xml_safe(case.message))
+    child = extra
+    if case.outcome in _FAIL_KINDS:
+        message = quoteattr(_xml_safe(case.message or case.outcome))
+        child = (f"<failure message={message}>"
+                 f"{escape(_xml_safe(case.detail))}</failure>" if case.detail
+                 else f"<failure message={message}/>") + extra
+    elif case.outcome != "pass":
+        child = (f"<skipped message={message}/>" if case.message
+                 else "<skipped/>") + extra
+    head = f"{indent}<testcase name={quoteattr(_xml_safe(case.name))}{attrs}"
+    return f"{head}>{child}</testcase>" if child else f"{head}/>"
 
 
 def _format_junit(result: dict[str, Any]) -> str:
     from xml.sax.saxutils import quoteattr
     cases = _testcases(result)
-    fail_kinds = {"fail", "xpass"}
-    n_fail = sum(1 for _, o, _ in cases if o in fail_kinds)
-    n_skip = sum(1 for _, o, _ in cases if o not in fail_kinds and o != "pass")
-    body: list[str] = []
-    for name, outcome, msg in cases:
-        attr = f"name={quoteattr(_xml_safe(name))}"
-        if outcome == "pass":
-            body.append(f"  <testcase {attr}/>")
-        elif outcome in fail_kinds:
-            body.append(f"  <testcase {attr}>")
-            body.append(
-                f"    <failure message={quoteattr(_xml_safe(msg or outcome))}/>")
-            body.append("  </testcase>")
-        else:
-            body.append(f"  <testcase {attr}>")
-            body.append(f"    <skipped message={quoteattr(_xml_safe(msg))}/>"
-                        if msg else "    <skipped/>")
-            body.append("  </testcase>")
+    n_fail = sum(1 for c in cases if c.outcome in _FAIL_KINDS)
+    n_skip = sum(1 for c in cases
+                 if c.outcome not in _FAIL_KINDS and c.outcome != "pass")
+    body = [_junit_case(c) for c in cases]
     head = (f"<testsuite name={quoteattr(_xml_safe(result.get('name') or 'elate'))} "
             f'tests="{len(cases)}" failures="{n_fail}" skipped="{n_skip}" '
             f'time="{result.get("duration", 0):.3f}">')
@@ -2925,7 +3026,7 @@ def _format_junit(result: dict[str, Any]) -> str:
 def _format_tap(result: dict[str, Any]) -> str:
     cases = _testcases(result)
     lines = ["TAP version 13", f"1..{len(cases)}"]
-    for i, (name, outcome, msg) in enumerate(cases, 1):
+    for i, (name, outcome, msg, *_) in enumerate(cases, 1):
         ok, directive = {
             "fail": ("not ok", ""),
             "xpass": ("not ok", f"xpass: {msg}" if msg else "xpass"),
@@ -2986,10 +3087,7 @@ def cmd_run(args: argparse.Namespace) -> Result:
     # whole at the end (streamed lines would pollute a $(...) capture).
     stream = (fmt == "human" or (fmt is None and not args.json)) \
         and not getattr(args, "field_mode", False)
-    on_step = None
-    if stream:
-        def on_step(rec: dict[str, Any]) -> None:
-            print(_step_line(rec, total), flush=True)
+    on_step = _step_printer(total) if stream else None
     # A kept session's name: --name wins, else (with --keep) the scenario's
     # "name". Purge the throwaway sandbox on a successful run unless kept or
     # --no-purge.
@@ -2999,7 +3097,7 @@ def cmd_run(args: argparse.Namespace) -> Result:
         script, base_dir=base, session=target, emacs=args.emacs,
         retries=args.retries, scale=args.timeout_scale,
         keep=args.keep, keep_on_failure=args.keep_on_failure,
-        keep_going=args.keep_going,
+        on_failure=args.on_failure,
         keep_as_name=keep_as_name,
         purge=not args.no_purge,
         on_step=on_step,
@@ -3375,7 +3473,10 @@ def _matrix_entry(combo: dict[str, Any], run: dict[str, Any] | None,
         # not.
         "failed_step": SC.first_failed_step(run),
         "failed_steps": SC.failed_steps(run),
+        "groups": run.get("groups") or [],
     })
+    if run.get("result_file"):
+        entry["result_file"] = run["result_file"]
     if run.get("skip_reason"):
         entry["skip_reason"] = run["skip_reason"]
     if run.get("error"):
@@ -3532,6 +3633,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
                 combo["rendered"], base_dir=combo["base"],
                 emacs=combo["emacs"], on_step=on_step,
                 retries=args.retries, scale=args.timeout_scale,
+                on_failure=args.on_failure,
                 purge=True,  # purge a passing combo; failed combos are kept
                 variant=combo["variant"],
                 update_snapshots=args.update_snapshots,
@@ -3542,6 +3644,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
         except ElateError as exc:
             # One broken combo must not abort the rest of the matrix.
             return _matrix_entry(combo, None, str(exc))
+        combo["cases"] = _testcases(run)
         return _matrix_entry(combo, run, None)
 
     t0 = _time.monotonic()
@@ -3560,8 +3663,7 @@ def cmd_matrix(args: argparse.Namespace) -> Result:
             on_step = None
             if stream:
                 print(f"=== {label_of(combo)} ===", flush=True)
-                on_step = (lambda rec, total=total:
-                           print(_step_line(rec, total), flush=True))
+                on_step = _step_printer(total)
             results[i] = run_one(combo, on_step)
         if pooled:
             pool = ThreadPoolExecutor(max_workers=args.jobs)
@@ -3624,25 +3726,40 @@ def _matrix_line(r: dict[str, Any], label: str) -> str:
     if r.get("skip_reason"):
         out.append(f"    reason: {r['skip_reason']}")
     if r["status"] == "fail":
-        if r.get("error") and not r.get("failed_steps"):
-            out.append(f"    error: {r['error']}")
         for f in r.get("failed_steps") or []:
             out.append(f"    failed step {f['index']}: {f['summary']}")
+            if _step_label(f):
+                out.append(f"      {_step_label(f)}")
             if f.get("error"):
                 out.append(f"      {f['error'].splitlines()[0][:300]}")
+            nil = (f.get("parts") or [{}])[-1]
+            if nil.get("value") == "nil":
+                out.append(f"      nil: {nil['form']}")
+        if r.get("error"):
+            out.append(f"    error: {r['error']}")
     for a in r.get("attempts") or []:
         if not a["success"] and r["status"] == "flaky":
             out.append(f"    attempt {a['attempt']} failed"
                        f"{': ' + a['failed_step'] if a.get('failed_step') else ''}"
                        f" (log: {a['session_dir']})")
-    if r.get("session_dir"):
+    if r.get("groups"):
+        out.append("    " + _group_line(r["groups"]))
+    if r.get("result_file"):
+        out.append(f"    result: {r['result_file']}")
+    elif r.get("session_dir"):
         out.append(f"    log: {r['session_dir']}")
     return "\n".join(out)
 
 
+def _group_line(groups: list[dict[str, Any]]) -> str:
+    return " · ".join(f"{g['name']}: {g['status']}" for g in groups)
+
+
 def _matrix_junit(results: list[dict[str, Any]], combos: list[dict[str, Any]],
                   label_of: Any) -> str:
-    """JUnit XML: a testsuite per scenario file, a testcase per combo."""
+    """JUnit XML: a testsuite per scenario file; a testcase per combo, or
+    for a scenario with groups one per group (and ungrouped step) of each
+    combo, with the combo as its classname."""
     from xml.sax.saxutils import escape, quoteattr
 
     suites: dict[str, list[tuple[dict[str, Any], dict[str, Any]]]] = {}
@@ -3650,48 +3767,57 @@ def _matrix_junit(results: list[dict[str, Any]], combos: list[dict[str, Any]],
         suites.setdefault(r["script"], []).append((r, c))
     body: list[str] = []
     for script_path, rows in suites.items():
-        fails = sum(1 for r, _ in rows if r["status"] == "fail")
-        skips = sum(1 for r, _ in rows if r["status"] == "skip")
         took = sum(r.get("duration") or 0 for r, _ in rows)
         name = "stdin" if script_path == "-" else Path(script_path).stem
-        body.append(f"  <testsuite name={quoteattr(_xml_safe(name))} "
-                    f'tests="{len(rows)}" failures="{fails}" '
-                    f'skipped="{skips}" time="{took:.3f}">')
+        outcomes: list[str] = []
+        lines: list[str] = []
         for r, c in rows:
-            label = label_of(c, r.get("version"))
-            attr = (f"name={quoteattr(_xml_safe(label))} "
-                    f'time="{(r.get("duration") or 0):.3f}"')
-            if r["status"] == "pass":
-                body.append(f"    <testcase {attr}/>")
-                continue
-            body.append(f"    <testcase {attr}>")
-            if r["status"] == "fail":
-                steps = r.get("failed_steps") or []
-                msg = (steps[0]["summary"] if steps
-                       else r.get("error") or "failed")
-                detail = "\n".join(
-                    f"step {f['index']}: {f['summary']}"
-                    + (f"\n  {f['error']}" if f.get("error") else "")
-                    for f in steps) or r.get("error") or ""
-                body.append(f"      <failure message={quoteattr(_xml_safe(msg))}>"
-                            f"{escape(_xml_safe(detail))}</failure>")
-            elif r["status"] == "skip":
-                body.append("      <skipped message="
-                            f"{quoteattr(_xml_safe(r['skip_reason']))}/>")
-            else:  # flaky: passed on a retry
-                notes = "\n".join(
+            label = _xml_safe(label_of(c, r.get("version")))
+            grouped = bool(r.get("groups"))
+            cases = c["cases"] if grouped else [_combo_case(r, label)]
+            # Notes about the whole combo go with its first failing case.
+            at = next((i for i, case in enumerate(cases)
+                       if case.outcome in _FAIL_KINDS), 0)
+            notes = ""
+            if r["status"] == "flaky":  # passed on a retry
+                text = "\n".join(
                     f"attempt {a['attempt']} failed: {a.get('failed_step')} "
                     f"(log: {a['session_dir']})"
                     for a in r.get("attempts") or [] if not a["success"])
-                body.append(f"      <system-out>FLAKY\n"
-                            f"{escape(_xml_safe(notes))}</system-out>")
+                notes += (f"<system-out>FLAKY\n{escape(_xml_safe(text))}"
+                          "</system-out>")
             if r.get("session_dir"):
-                body.append(f"      <system-err>log: "
-                            f"{escape(_xml_safe(r['session_dir']))}</system-err>")
-            body.append("    </testcase>")
-        body.append("  </testsuite>")
+                notes += (f"<system-err>log: "
+                          f"{escape(_xml_safe(r['session_dir']))}</system-err>")
+            for i, case in enumerate(cases):
+                outcomes.append(case.outcome)
+                attrs = f' time="{case.duration:.3f}"'
+                if grouped:
+                    attrs = f" classname={quoteattr(label)}{attrs}"
+                lines.append(_junit_case(case, attrs, indent="    ",
+                                         extra=notes if i == at else ""))
+        fails = sum(1 for o in outcomes if o in _FAIL_KINDS)
+        skips = sum(1 for o in outcomes if o not in _FAIL_KINDS
+                    and o != "pass")
+        body.append(f"  <testsuite name={quoteattr(_xml_safe(name))} "
+                    f'tests="{len(outcomes)}" failures="{fails}" '
+                    f'skipped="{skips}" time="{took:.3f}">')
+        body += [*lines, "  </testsuite>"]
     return ('<?xml version="1.0" encoding="UTF-8"?>\n<testsuites>\n'
             + "\n".join(body) + "\n</testsuites>")
+
+
+def _combo_case(r: dict[str, Any], label: str) -> _Case:
+    """A whole matrix combo as one test case."""
+    took = r.get("duration") or 0.0
+    if r["status"] == "skip":
+        return _Case(label, "skip", r["skip_reason"], duration=took)
+    if r["status"] != "fail":
+        return _Case(label, "pass", duration=took)
+    steps = r.get("failed_steps") or []
+    return _Case(label, "fail",
+                 steps[0]["summary"] if steps else r.get("error") or "failed",
+                 _failure_text(steps) or r.get("error") or "", took)
 
 
 def cmd_install(args: argparse.Namespace) -> Result:

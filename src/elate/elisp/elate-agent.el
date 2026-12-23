@@ -972,6 +972,43 @@ JSON shape and fits the size cap, else as the printed representation
                           (buffer-substring-no-properties
                            (min msg-start (point-max)) (point-max))))))))
 
+(defun elate--rpc-and-parts (form-b64 &optional timeout buffer)
+  "Evaluate the parts of the `and' form in FORM-B64 up to the first nil one.
+Returns :parts, a vector of :form and :value strings; it is empty when
+the source is not a single `and' form.  A part that signals or times out
+ends the list with that as its value.  TIMEOUT and BUFFER are as in
+`elate--rpc-eval'."
+  (let* ((forms (read (concat "(" (elate--decode-string form-b64) "\n)")))
+         (form (car forms))
+         (parts nil)
+         (add (lambda (part value)
+                (push (list :form (elate--short-print part) :value value)
+                      parts))))
+    (when (and (eq (car-safe form) 'and) (null (cdr forms)))
+      (with-current-buffer (elate--resolve-buffer buffer)
+        (let ((left (cdr form))
+              (go t))
+          (with-timeout ((or timeout 4)
+                         (funcall add (car left) "(timed out)"))
+            (while (and go left)
+              (funcall add (car left)
+                       (condition-case err
+                           (let ((value (eval (car left) t)))
+                             (setq go value)
+                             (elate--short-print value))
+                         (error (setq go nil)
+                                (concat "error: " (error-message-string err)))))
+              (setq left (cdr left)))))))
+    (list :parts (vconcat (nreverse parts)))))
+
+(defun elate--short-print (object)
+  "OBJECT printed on one line, cut to 200 characters."
+  (let* ((print-escape-newlines t)
+         (print-length 50)
+         (print-level 8)
+         (text (prin1-to-string object)))
+    (if (> (length text) 200) (concat (substring text 0 199) "…") text)))
+
 (defun elate--macro-abort-report (err keys)
   "Re-signal ERR from a `execute-kbd-macro' of KEYS with the culprit named.
 A command that rings the bell terminates the whole macro at C level

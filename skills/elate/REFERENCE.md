@@ -112,7 +112,7 @@ stop a session (or --all / a filter)
 
 unblock a wedged session (raw C-g / signal) without stopping it
 
-Poke a busy-but-alive session without killing it. TTY: send raw C-g over tmux (works even when the semantic channel is blocked). GUI (no raw channel): signal Emacs -- --signal auto (default) breaks the running code into the Lisp debugger with SIGUSR2, then unwinds it back to top level once the semantic channel answers (the C-g-like recovery; result carries recovered/depth_after). --signal usr2 only enters the debugger, so `debug show` can reveal where it was stuck. --signal int sends SIGINT, which TERMINATES a GUI-only Emacs (no tty frame = quit request, not C-g) -- a deliberate shutdown, never a recovery.
+Poke a busy-but-alive session without killing it. TTY: send raw C-g over tmux (works even when the semantic channel is blocked), and if Emacs still does not answer (C-g cannot quit a timer) SIGUSR2 as for a GUI. GUI (no raw channel): signal Emacs -- --signal auto (default) breaks the running code into the Lisp debugger with SIGUSR2, then unwinds it back to top level once the semantic channel answers (the C-g-like recovery). The result's recovered says whether Emacs answers afterwards, depth_after at which recursion depth. --signal usr2 only enters the debugger, so `debug show` can reveal where it was stuck. --signal int sends SIGINT, which TERMINATES a GUI-only Emacs (no tty frame = quit request, not C-g) -- a deliberate shutdown, never a recovery.
 
 - `[name]` -- session name (or use -s NAME)
 - `--signal {auto,usr2,int}` (default: auto) -- GUI only: auto (SIGUSR2 + unwind to top level, default), usr2 (enter the Lisp debugger and stay), or int (SIGINT: terminates a GUI-only Emacs); ignored for TTY
@@ -533,13 +533,14 @@ Execute a scenario script (JSON, or an s-expression .eld file): create a fresh s
 
 - `script` -- path to the scenario file (JSON or .eld); '-' reads it from stdin (relative paths then resolve against the working directory)
 - `--retries N` (default: 0) -- rerun a failing scenario up to N more times in fresh sessions; one that then passes is reported FLAKY (not FAIL), with every attempt's sandbox kept and listed under attempts
+- `--on-failure {stop,next-group,continue}` -- what a failed step does: stop the run, skip to the next group (every group still gets a verdict), or continue with every step; default: the "on_failure" of the scenario's or project config's "defaults", else stop. Skipped steps are reported as not run, and the run fails in every mode. Groups with "role": "cleanup" run even after a stop. Per-step "optional": true never gates.
+- `--keep-going` -- same as --on-failure continue
 - `--timeout-scale F` -- multiply every step and wait timeout by F (0.1-20) for loaded machines and CI; default $ELATE_TIMEOUT_SCALE, else the project config's timeout_scale, else 1
 - `--no-config` -- ignore the project config (the nearest .elate.json at or above the scenario's directory)
 - `--keep` -- keep the fresh session running afterwards (named from the scenario's "name", or --name)
 - `--name NAME` -- name for a kept session (default with --keep: the scenario's "name"); a running name collision is an error
 - `--no-purge` -- on success, keep the throwaway sandbox on disk (stopped) instead of removing it; failed runs are always kept for post-mortem
-- `--keep-on-failure` -- keep the fresh session running when the run fails (inspect it with state/screenshot, then stop it)
-- `--keep-going` -- run every step even after a failure instead of stopping at the first (a failed run still exits non-zero); use for a matrix that must report every check. Per-step "optional": true never gates.
+- `--keep-on-failure` -- keep the fresh session running when the run fails (inspect it with state/screenshot, then stop it); cleanup groups still run first
 - `--emacs PATH` -- override the script's emacs binary (CI matrix)
 - `--update-snapshots` -- write/overwrite golden artifacts for snapshot assertions instead of comparing them; the run still executes every step (review the diff before committing)
 - `--snapshot-dir DIR` -- base directory for golden snapshots (default: <scenario-dir>/__snapshots__)
@@ -547,6 +548,7 @@ Execute a scenario script (JSON, or an s-expression .eld file): create a fresh s
 - `--set-file NAME=PATH` (repeatable) -- bind a {{NAME}} template variable to PATH's contents verbatim (one trailing newline stripped) -- multi-line/quote-heavy values without shell quoting; binding a NAME in both --set and --set-file is an error
 - `--variant NAME` -- select one entry of the scenario's "variants" block: its bindings overlay the "params" defaults as a set ({{variant}} binds the name; --set still wins per variable). `matrix` runs every variant.
 - `--format {json,human,junit,tap}` -- output format: 'human' (default when not piped) a summary + per-group verdicts, 'json' the full result, 'junit' a JUnit XML testsuite (one testcase per group / ungrouped step), 'tap' TAP version 13. Overrides the global --json/--human for this run.
+- mutually exclusive: `--on-failure | --keep-going`
 
 ## elate export-script
 
@@ -600,15 +602,18 @@ Run each SCRIPT once per combination of the Emacs binary axis (default: the scen
 - `--param NAME=V1,V2` (repeatable) -- a parameter axis: bind {{NAME}} to each comma-separated value in turn (repeatable; every axis is crossed with the Emacs axis)
 - `--variant NAMES` (repeatable) -- filter the variant axis to these "variants" entries (comma-separated, repeatable); default: every declared variant
 - `--set-file NAME=PATH` (repeatable) -- bind a {{NAME}} template variable to PATH's contents verbatim (one trailing newline stripped), constant across every combo -- not an axis
-- `--format {json,human,junit}` -- output format: 'human' (default) the grid with failing steps, reasons, and log paths; 'json' the structured results; 'junit' JUnit XML (a testsuite per scenario, a testcase per combo). Overrides --json/--human.
+- `--format {json,human,junit}` -- output format: 'human' (default) the grid with failing steps, reasons, and log paths; 'json' the structured results; 'junit' JUnit XML (a testsuite per scenario, a testcase per combo -- per group of each combo if the scenario has groups). Overrides --json/--human.
 - `--update-snapshots` -- write/overwrite golden snapshots (per Emacs version and param combo) instead of comparing
 - `--snapshot-dir DIR` -- base directory for golden snapshots (default: <scenario-dir>/__snapshots__)
 - `--jobs, -j N` (default: 1) -- run up to N combos at once (tty and headless sessions; combos that open a window on your display stay serial unless --parallel-gui)
 - `--parallel-gui` -- with --jobs, also run windowed GUI combos in parallel
 - `--retries N` (default: 0) -- rerun a failing scenario up to N more times in fresh sessions; one that then passes is reported FLAKY (not FAIL), with every attempt's sandbox kept and listed under attempts
+- `--on-failure {stop,next-group,continue}` -- what a failed step does: stop the run, skip to the next group (every group still gets a verdict), or continue with every step; default: the "on_failure" of the scenario's or project config's "defaults", else stop. Skipped steps are reported as not run, and the run fails in every mode. Groups with "role": "cleanup" run even after a stop. Per-step "optional": true never gates.
+- `--keep-going` -- same as --on-failure continue
 - `--timeout-scale F` -- multiply every step and wait timeout by F (0.1-20) for loaded machines and CI; default $ELATE_TIMEOUT_SCALE, else the project config's timeout_scale, else 1
 - `--no-config` -- ignore the project config (the nearest .elate.json at or above the scenario's directory)
 - `SCRIPT...` (repeatable) -- scenario file(s) (JSON or .eld); several form a scenario axis, each crossed only with the --param axes it references; '-' reads one from stdin
+- mutually exclusive: `--on-failure | --keep-going`
 
 ## elate install
 

@@ -14,9 +14,9 @@ import os
 import re
 import subprocess
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
-from .errors import EvalTimeout, RpcError, TransportError
+from .errors import ClientMissing, EvalTimeout, RpcError, TransportError
 
 _B64_REPLY = re.compile(r'^"([A-Za-z0-9+/=]*)"$')
 
@@ -117,9 +117,11 @@ def elisp_value(v: Any) -> str:
 
 
 class SemanticChannel:
-    def __init__(self, emacsclient: str, socket_path: Path) -> None:
+    def __init__(self, emacsclient: str, socket_path: Path,
+                 alive: Callable[[], bool] | None = None) -> None:
         self.emacsclient = emacsclient
         self.socket_path = Path(socket_path)
+        self.alive = alive  # tells a busy Emacs from a dead one
 
     def eval_raw(self, form: str, timeout: float = DEFAULT_TIMEOUT) -> str:
         """Evaluate FORM via emacsclient; return raw printed output."""
@@ -134,7 +136,7 @@ class SemanticChannel:
                 env=_client_env(),
             )
         except FileNotFoundError as exc:
-            raise TransportError(f"emacsclient not found: {self.emacsclient}") from exc
+            raise ClientMissing(f"emacsclient not found: {self.emacsclient}") from exc
         except subprocess.TimeoutExpired as exc:
             raise EvalTimeout(
                 f"emacsclient timed out after {timeout:g}s (Emacs busy or blocked)"
@@ -150,6 +152,12 @@ class SemanticChannel:
             ) from exc
         if proc.returncode != 0:
             detail = (proc.stderr.strip() or proc.stdout.strip() or "no output")
+            if "Connection refused" in detail and self.alive and self.alive():
+                # Calls that timed out stay queued on the server socket; the
+                # system refuses more once its short queue is full.
+                raise EvalTimeout(
+                    "Emacs is busy or blocked: earlier calls still wait for "
+                    "an answer, and its socket takes no more")
             raise TransportError(f"emacsclient failed: {detail}")
         return proc.stdout.strip()
 

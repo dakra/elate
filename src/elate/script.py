@@ -60,8 +60,9 @@ from any working directory.
 depend on session history, so a shared session gives non-reproducible
 verdicts) and, by default, stops at the first failure; a failed step
 embeds a state snapshot, matching the error convention everywhere else
-in elate. `keep_going` runs every step regardless (for a regression
-matrix that must report every check, not just the first to break).
+in elate. ON_FAILURE "continue" runs every step regardless (for a
+regression matrix that must report every check, not just the first to
+break); "next-group" skips the rest of the failed group only.
 """
 
 from __future__ import annotations
@@ -80,11 +81,17 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
-from . import compose, eld, paths
+from . import compose, diagnostics, eld, paths
 from . import session as S
-from .errors import ElateError, WaitTimeout
+from .errors import ClientMissing, ElateError, WaitTimeout
 
 MAX_STEP_TIMEOUT = 600.0
+
+# What a failed step does to the rest of the run.
+ON_FAILURE = ("stop", "next-group", "continue")
+
+# Seconds "cleanup" groups may still start steps after the run's deadline.
+CLEANUP_GRACE = 30.0
 
 _SIZE_RE = re.compile(r"^(\d+)x(\d+)$")
 
@@ -107,8 +114,11 @@ VERBS = ("keys", "type", "eval", "wait", "mouse", "focus", "send_events",
 #   verdicts ("dw: PASS, u: XFAIL, cc: FAIL") instead of bare indices. A
 #   verb-less {"group": "dw"} step is a pure boundary marker;
 #   {"group": null} ends the current group (following steps are ungrouped).
+#   "role" (next to "group") marks that group as "setup" (a failure in it
+#   ends the run) or "cleanup" (it runs even after the run was ended).
 _COMMON_KEYS = {"comment", "skip", "optional", "expect", "xfail", "reason",
-                "group"}
+                "group", "role"}
+_ROLES = ("setup", "cleanup")
 
 # Option keys allowed per verb (mirroring the CLI flags).
 _STEP_OPTIONS: dict[str, set[str]] = {
@@ -554,6 +564,13 @@ def _check_group(step: dict[str, Any], where: str) -> None:
         raise ElateError(
             f'{where}: "group" must be a non-empty string, or null to clear '
             f"the current group, got {g!r}")
+    if "role" in step:
+        if step["role"] not in _ROLES:
+            raise ElateError(f'{where}: "role" must be "setup" or "cleanup", '
+                             f"got {step['role']!r}")
+        if g is None:
+            raise ElateError(f'{where}: "role" marks a group; it needs a '
+                             '"group" name next to it')
 
 
 def _check_int(obj: dict[str, Any], key: str, where: str,
@@ -604,7 +621,8 @@ def _check_size(size: Any, what: str) -> None:
         raise ElateError(f"{what} {size} is implausible (minimum 10x4)")
 
 
-_DEFAULTS_KEYS = {"timeout", "min_idle", "keys_delivery", "mouse_delivery"}
+_DEFAULTS_KEYS = {"timeout", "min_idle", "keys_delivery", "mouse_delivery",
+                  "on_failure"}
 
 
 def _validate_defaults(defaults: Any) -> None:
@@ -627,6 +645,10 @@ def _validate_defaults(defaults: Any) -> None:
         raise ElateError(
             'script "defaults": mouse_delivery must be macro/events, '
             f"got {defaults['mouse_delivery']!r}")
+    if defaults.get("on_failure", "stop") not in ON_FAILURE:
+        raise ElateError(
+            f'script "defaults": on_failure must be {"/".join(ON_FAILURE)}, '
+            f"got {defaults['on_failure']!r}")
 
 
 def _validate_session_config(cfg: Any) -> None:
@@ -689,18 +711,19 @@ def _validate_step(step: Any, index: int) -> None:
     if len(verbs) > 1:
         raise ElateError(f"{where}: a step takes exactly one action, got {verbs}")
     if not verbs:
-        if "comment" in step or "group" in step:
+        if step.keys() & {"comment", "group", "role"}:
             # A pure comment and/or group-boundary marker: an annotation,
             # recorded with status "comment" (it never runs). It runs
-            # nothing, so it takes only "comment"/"group" -- any other key
+            # nothing, so it takes only these keys -- any other key
             # is almost certainly a mistyped action verb (e.g. "evl" for
             # "eval") that would silently degrade a real step into a no-op
             # marker, so reject it like every other typo.
-            unknown = set(step) - {"comment", "group"}
+            unknown = set(step) - {"comment", "group", "role"}
             if unknown:
                 raise ElateError(
                     f'{where}: a comment/group marker runs nothing and takes '
-                    f'only "comment"/"group"; unknown key(s) {sorted(unknown)} '
+                    f'only "comment"/"group"/"role"; unknown key(s) '
+                    f"{sorted(unknown)} "
                     "-- did you mistype an action verb?")
             _check_str(step, "comment", where)
             _check_group(step, where)
@@ -1044,7 +1067,7 @@ def run_script(
     emacs: str | None = None,
     keep: bool = False,
     keep_on_failure: bool = False,
-    keep_going: bool = False,
+    on_failure: str | None = None,
     keep_as_name: str | None = None,
     purge: bool = False,
     deadline: float | None = None,
@@ -1067,16 +1090,25 @@ def run_script(
     KEEP_ON_FAILURE and the run failed. A fresh session whose startup
     code signalled an error FAILS the run without executing any step
     (the package under test may not even be loaded) unless the script's
-    session config sets "allow_init_error": true. Steps run in order;
-    by default the first failure stops the run (later steps are recorded
-    as not-run) and the failed step record embeds a state snapshot. With
-    KEEP_GOING every step runs regardless of failures (a failed run still
-    exits non-zero); a step whose own action fails under "optional": true
-    never gates or stops the run, in either mode.
+    session config sets "allow_init_error": true. Steps run in order, and
+    a failed step's record embeds a state snapshot. ON_FAILURE (default:
+    the script's "on_failure" default, else "stop") says what a failure
+    does: "stop" ends the run, "next-group" skips to the next group,
+    "continue" runs every step; skipped steps are recorded as not-run,
+    with the reason, and the run fails in every mode. A step whose own
+    action fails under "optional": true never gates or stops the run. A
+    failure in a group with the role "setup" ends the run in every mode;
+    a group with the role "cleanup" runs even after the run was ended,
+    each of its steps regardless of failures before it.
+    When a step fails because Emacs does not answer, its process is
+    sampled and, if steps are left to run, interrupted; a run whose Emacs
+    stays stuck, died, or lost its emacsclient ends right there, cleanup
+    included. A failed run is saved with each failed step's whole screen
+    as result.json in the sandbox ("result_file").
     DEADLINE is a time.monotonic() instant: it is a hard wall -- a step
     not started by then fails, gates, and stops the run regardless of
-    KEEP_GOING or "optional" (a blown global budget is not a step
-    outcome). ON_STEP is called with each step record as it completes (for
+    ON_FAILURE or "optional" (a blown global budget is not a step
+    outcome); cleanup groups get CLEANUP_GRACE seconds more. ON_STEP is called with each step record as it completes (for
     streaming output). ORIGIN tags the transcript's run-script events
     (e.g. "mcp") for forensics. VARIANT names the "variants" entry the
     script was rendered with: it tags the result and is what a map-form
@@ -1093,6 +1125,11 @@ def run_script(
         raise ElateError(
             "an emacs override cannot apply to an existing session; "
             "run the script in a fresh session instead")
+    mode = on_failure or (script.get("defaults") or {}).get("on_failure") \
+        or "stop"
+    if mode not in ON_FAILURE:
+        raise ElateError(f"on_failure must be {'/'.join(ON_FAILURE)}, "
+                         f"got {mode!r}")
     base = Path(base_dir) if base_dir is not None else Path.cwd()
     t_start = time.monotonic()
     fresh = session is None
@@ -1118,7 +1155,8 @@ def run_script(
         "emacs_version": sess.emacs_version,
     }
     gate_failed = False  # a real, non-optional failure occurred (fails the run)
-    stopped = False      # halt: remaining steps recorded as not-run
+    halted: str | None = None   # why only cleanup groups still run
+    blocked: str | None = None  # why nothing runs any more
     if fresh:
         init_error = sess.init_error()
         if init_error:
@@ -1133,7 +1171,7 @@ def run_script(
                     "block to run regardless")
                 _embed_state(result, sess)
                 gate_failed = True
-                stopped = True
+                blocked = "the session's startup code failed"
     steps = script.get("steps") or []
     sess.log("run-script", name=script.get("name"), steps=len(steps),
              **({"origin": origin} if origin else {}))
@@ -1148,19 +1186,33 @@ def run_script(
         "update": update_snapshots,
         "emacs_version": sess.emacs_version,
     }
+    plan = _plan(steps)
+    skipped: tuple[int, str] | None = None  # section to skip, and why
+    screens: dict[int, list[str]] = {}
     records: list[dict[str, Any]] = []
-    current_group: str | None = None  # sticky: set by any step's "group"
+
+    def not_run_reason(at: int) -> str | None:
+        """Why the step at index AT does not run, or None if it does."""
+        _, role, section = plan[at - 1]
+        if blocked or role == "cleanup":
+            return blocked
+        return halted or (skipped[1] if skipped and skipped[0] == section
+                          else None)
+
     try:
         for index, step in enumerate(steps, 1):
             verb = next((v for v in VERBS if v in step), None)
-            if "group" in step:
-                current_group = step["group"]
+            group, role, section = plan[index - 1]
             rec: dict[str, Any] = {"index": index, "verb": verb,
                                    "summary": _summary(step, verb)}
-            if current_group is not None:
-                rec["group"] = current_group
-            if stopped:
+            if group is not None:
+                rec["group"] = group
+            if verb is not None and step.get("comment"):
+                rec["comment"] = step["comment"]
+            reason = not_run_reason(index)
+            if reason is not None:
                 rec["status"] = "not-run"
+                rec["reason"] = reason
             elif verb is None:
                 # A pure comment/annotation: it never ran and never can
                 # fail, so it is not a "skipped" step (which would inflate
@@ -1169,38 +1221,51 @@ def run_script(
                 rec["status"] = "comment"
             elif step.get("skip"):
                 rec["status"] = "skipped"
-            elif deadline is not None and time.monotonic() > deadline:
+            elif deadline is not None and time.monotonic() > deadline + (
+                    CLEANUP_GRACE if role == "cleanup" else 0):
                 rec["status"] = "failed"
                 rec["error"] = ("script deadline exceeded before this step; "
                                 "raise the run timeout or split the script")
                 gate_failed = True
-                stopped = True  # every later step would also be past the wall
+                # Every later step would also be past the wall.
+                halted = "the run's deadline had passed"
+                if role == "cleanup":
+                    blocked = halted
             elif should_stop is not None and should_stop():
                 rec["status"] = "failed"
                 rec["error"] = "run cancelled before this step"
                 gate_failed = True
-                stopped = True
+                blocked = "the run was cancelled"
             else:
                 t0 = time.monotonic()
                 internal = False  # controller bug: never waived (see below)
+                failure: Exception | None = None
                 try:
                     rec["result"] = _exec_step(sess, step, verb, base, ctx)
                     rec["status"] = "ok"
                 except _StepFailure as exc:
                     rec["status"] = "failed"
                     rec["error"] = str(exc)
-                    if exc.detail:
-                        rec["detail"] = exc.detail
+                    detail = dict(exc.detail or {})
+                    if "parts" in detail:
+                        rec["parts"] = detail.pop("parts")
+                    if detail:
+                        rec["detail"] = detail
+                    failure = exc
                     _embed_state(rec, sess)
                 except WaitTimeout as exc:
+                    failure = exc
                     rec["status"] = "failed"
                     rec["error"] = str(exc)
                     rec.update(exc.state)  # state/screen_tail as siblings
                 except ElateError as exc:
+                    failure = exc
                     rec["status"] = "failed"
                     rec["error"] = str(exc)
-                    _embed_state(rec, sess)
+                    if not isinstance(exc, ClientMissing):
+                        _embed_state(rec, sess)
                 except Exception as exc:
+                    failure = exc
                     # Safety net: a controller-side bug must surface as a
                     # failed step (records kept, structured output, exit 1)
                     # -- never as a raw traceback that discards the run, and
@@ -1211,6 +1276,16 @@ def run_script(
                     rec["error"] = f"internal error: {type(exc).__name__}: {exc}"
                     _embed_state(rec, sess)
                     internal = True
+                rec["duration"] = round(time.monotonic() - t0, 3)
+                if failure is not None and (sess.ui == "tty"
+                                            or "state" in rec):
+                    try:
+                        screens[index] = S.screen_lines(sess)
+                    except ElateError:
+                        pass
+                    if screens.get(index):
+                        rec.setdefault("screen_tail", [
+                            ln for ln in screens[index] if ln.strip()][-12:])
                 xf = step.get("xfail")
                 if isinstance(xf, dict):
                     # Conditional form: expected to fail only under the
@@ -1221,10 +1296,9 @@ def run_script(
                 else:
                     xfail = bool(xf) or step.get("expect") == "fail"
                     xfail_reason = step.get("reason")
+                stops = internal
                 if internal:
                     gate_failed = True
-                    if not keep_going:
-                        stopped = True
                 elif xfail and rec["status"] in ("ok", "failed"):
                     # A known failure: a failed xfail step is expected
                     # (non-gating, never stops the run -- that is the whole
@@ -1240,10 +1314,27 @@ def run_script(
                     if step.get("optional"):
                         rec["optional"] = True  # reported, but never gates
                     else:
-                        gate_failed = True
-                    if not (keep_going or step.get("optional")):
-                        stopped = True
-                rec["duration"] = round(time.monotonic() - t0, 3)
+                        gate_failed = stops = True
+                if stops and (mode == "stop" or role == "setup"):
+                    halted = halted or (
+                        f"{'setup ' if role == 'setup' else ''}step {index} "
+                        "failed")
+                elif stops and mode == "next-group":
+                    skipped = (section, f"step {index} failed")
+                if isinstance(failure, ClientMissing):
+                    blocked = str(failure)
+                # A failure that does not count leaves Emacs alone: it may
+                # just be slow, and an interrupt would kill its work.
+                elif stops and "state_error" in rec and not (
+                        should_stop is not None and should_stop()):
+                    blocked = _check_stuck(sess, rec, interrupt=any(
+                        not_run_reason(at) is None and not later.get("skip")
+                        and any(v in later for v in VERBS)
+                        for at, later in enumerate(steps[index:], index + 1)))
+                if blocked and any(v in later and not later.get("skip")
+                                   for later in steps[index:] for v in VERBS):
+                    gate_failed = True
+                    result["error"] = f"run ended at step {index}: {blocked}"
             records.append(rec)
             if on_step is not None:
                 try:
@@ -1282,6 +1373,17 @@ def run_script(
         "groups": _aggregate_groups(records),
         "steps": records,
     })
+    if not success:
+        saved = {**result, "steps": [
+            {**r, "screen": screens[r["index"]]} if r["index"] in screens
+            else r for r in records]}
+        path = sess.dir / "result.json"
+        try:
+            path.write_text(json.dumps(saved, indent=1, ensure_ascii=False,
+                                       default=str) + "\n", encoding="utf-8")
+            result["result_file"] = str(path)
+        except (OSError, ValueError):
+            pass  # the run's own outcome matters more
     sess.log("run-script-result", success=success, **counts)
     # Purge the throwaway sandbox LAST -- after the final transcript write,
     # which would otherwise recreate the directory we just removed. Only on a
@@ -1369,9 +1471,11 @@ def first_failed_step(result: dict[str, Any]) -> str | None:
 
 
 def failed_steps(result: dict[str, Any]) -> list[dict[str, Any]]:
-    """Every gating failure of RESULT: index, summary, error."""
+    """Every gating failure of RESULT: index, summary, and the group,
+    comment, error, and `and' parts it has."""
     return [{"index": r["index"], "summary": r["summary"],
-             **({"error": r["error"]} if r.get("error") else {})}
+             **{k: r[k] for k in ("group", "comment", "error", "parts")
+                if r.get(k)}}
             for r in result.get("steps") or []
             if (r["status"] == "failed" and not r.get("optional"))
             or r["status"] == "xpass"]
@@ -1457,26 +1561,85 @@ def _resolve(path: str | None, base: Path) -> str | None:
     return str(p) if p.is_absolute() else str((base / p).resolve())
 
 
+def _plan(steps: list[dict[str, Any]],
+          ) -> list[tuple[str | None, str | None, int]]:
+    """Each step's (group, role, section).
+
+    A "group" is sticky, and its "role" with it. A section is one
+    uninterrupted stretch of a group (or of ungrouped steps): the unit
+    ON_FAILURE "next-group" skips.
+    """
+    out: list[tuple[str | None, str | None, int]] = []
+    group = role = None
+    section = 0
+    for step in steps:
+        if "group" in step and (step["group"] != group
+                                or step.get("role", role) != role):
+            group, role = step["group"], step.get("role")
+            section += 1
+        out.append((group, role, section))
+    return out
+
+
+def _check_stuck(sess: S.Session, rec: dict[str, Any],
+                 interrupt: bool) -> str | None:
+    """Look into the failed step REC whose state snapshot got no answer.
+
+    An Emacs that stays silent is sampled (into the sandbox) and, with
+    INTERRUPT, interrupted once; REC's "unresponsive" tells what was
+    done. Return why no later step can run, or None if they can.
+    """
+    if sess.semantic().ping(timeout=1.0):
+        return None
+    if S.died_during(sess):
+        died = S.death_message(S.crash_enrichment(sess))
+        rec["error"] = f"{rec.get('error')}\n{died}"
+        return died
+    info: dict[str, Any] = {}
+    sample = diagnostics.sample_process(sess.emacs_pid, secs=1)
+    if sample.get("available"):
+        path = sess.dir / "log" / f"sample-step-{rec['index']}.txt"
+        try:
+            path.write_text(sample["backtrace"] + "\n", encoding="utf-8")
+            info["sample"] = str(path)
+        except OSError:
+            pass
+    else:
+        info["no_sample"] = sample.get("reason")
+    rec["unresponsive"] = info
+    if not interrupt:
+        return None
+    try:
+        info.update({k: v for k, v in S.interrupt_session(
+            sess.name, via="script").items() if k in ("delivered", "recovered")})
+    except ElateError as exc:
+        info.update(recovered=False, interrupt_error=str(exc))
+    if info.get("recovered"):
+        return None
+    return "Emacs does not answer, and an interrupt did not help"
+
+
 def _group_verdict(members: list[dict[str, Any]]) -> str:
     """One label for a group of step records (annotations excluded).
 
     Precedence is severity-first so the label names the worst thing that
-    happened: a real failure, then an xpass (also gating), then a known
-    xfail, then an optional-only failure, then pass/skip.
+    happened: a real failure, then an xpass (also gating), then steps
+    that did not run, then a known xfail, then an optional-only failure,
+    then pass/skip.
     """
     statuses = [m["status"] for m in members]
     if any(m["status"] == "failed" and not m.get("optional") for m in members):
         return "FAIL"
     if "xpass" in statuses:
         return "XPASS"
+    if "not-run" in statuses:
+        return "not-run"
     if "xfail" in statuses:
         return "XFAIL"
     if "failed" in statuses:          # optional-only (non-optional caught above)
         return "OPT-FAIL"
     if "ok" in statuses:
         return "PASS"
-    if "not-run" in statuses:
-        return "not-run"
     return "SKIP"                     # only skipped/comment members
 
 
@@ -1520,6 +1683,7 @@ def _aggregate_groups(records: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "xpass": sum(1 for m in real if m["status"] == "xpass"),
             "skipped": sum(1 for m in real if m["status"] == "skipped"),
             "not_run": sum(1 for m in real if m["status"] == "not-run"),
+            "duration": round(sum(m.get("duration") or 0 for m in real), 3),
         })
     return groups
 
@@ -1550,6 +1714,8 @@ def _summary(step: dict[str, Any], verb: str | None) -> str:
         return f"assert {kind} {_clip(json.dumps(val.get(kind), ensure_ascii=False))}"
     if verb == "wait":
         extra = f" /{step.get('pattern')}/" if step.get("pattern") else ""
+        if step.get("pred"):
+            extra = f" {_clip(' '.join(str(step['pred']).split()))}"
         return f"wait {val}{extra}"
     if verb == "lint" and isinstance(val, list):
         return f"lint {', '.join(Path(f).name for f in val)}"
@@ -1975,13 +2141,19 @@ def _eval_assert(sess: S.Session, spec: dict[str, Any],
     defaults = ctx.get("_defaults") or {}
     timeout = float(spec.get("timeout", defaults.get("timeout", 10.0))) \
         * float(defaults.get("_scale", 1.0))
+    began = time.monotonic()
     data = sess.semantic().eval_form(val, timeout=timeout,
                                      buffer=spec.get("buffer"))
+    slow = time.monotonic() - began > 2.0
     if data.get("error"):
         raise _StepFailure(f"assertion form signalled: {data['error']}",
                            {"backtrace": data.get("backtrace")})
     if data.get("value") == "nil":
-        raise _StepFailure(f"assertion form returned nil: {val}")
+        # Not worth a second wait, which could end in a timeout itself.
+        parts = [] if slow else S.and_parts(sess, val, spec.get("buffer"))
+        raise _StepFailure(
+            f"assertion form returned nil: {val}{S.explain_parts(parts)}",
+            {"parts": parts} if parts else None)
     return {"value": data.get("value")}
 
 

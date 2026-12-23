@@ -50,7 +50,7 @@ _CONFIG_KEYS = {"session", "defaults", "requires", "timeout_scale", "include",
                 "templates", "comment"}
 _INCLUDE_KEYS = {"templates", "include", "comment"}
 _TEMPLATE_KEYS = {"params", "steps", "comment"}
-_USE_KEYS = {"use", "with", "comment", "group"}
+_USE_KEYS = {"use", "with", "comment", "group", "role"}
 _SESSION_LIST_KEYS = ("load", "require", "eval", "eval_file", "profile")
 _SESSION_PATH_KEYS = ("init_file", "home_seed")
 _SESSION_PATH_LIST_KEYS = ("load", "eval_file")
@@ -342,10 +342,11 @@ def _expand(steps: list[Any], templates: dict[str, Any],
                              f"{missing}")
         body = _expand(_bind(tpl["steps"], bindings), templates,
                        (*stack, name))
-        if "group" in step:
+        marker = {k: step[k] for k in ("group", "role") if k in step}
+        if marker:
             # A group marker of its own, so the template's first step keeps
             # its shape (and any group it sets itself).
-            body = [{"group": step["group"]}, *body]
+            body = [marker, *body]
         out.extend(body)
     return out
 

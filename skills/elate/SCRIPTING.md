@@ -5,7 +5,8 @@ handling · `.eld` s-expression scenarios ·
 templates, `use`, `include` · project config `.elate.json` · `requires`
 → SKIP · the `session` block · `params`/`{{var}}` templating and
 variants · steps · assertions · golden snapshots · running (retries,
-timeout scale, stdin) · version matrix · transcript export · CI
+timeout scale, stdin) · after a failure (modes, setup/cleanup groups,
+stuck Emacs, reports) · version matrix · transcript export · CI
 
 ## From a session to a regression test
 
@@ -23,7 +24,8 @@ uvx elate matrix scenario.json --emacs emacs30,emacs31 --param shell=/bin/bash,/
 point; by default it stops at the first failure (embedding a state
 snapshot) and purges its sandbox on success (failed runs are kept —
 `purge --glob 'run-*'` sweeps them). For a regression matrix that reports
-what does **not** work: `--keep-going` runs every step; a step marked
+what does **not** work: `--on-failure next-group` gives every group a
+verdict and `--keep-going` runs every step (see "After a failure"); a step marked
 `"expect": "fail"` reports `xfail` (a known break that never gates, and
 flips to a run-failing `xpass` if it starts passing); a `{"group": "dw"}`
 marker names verdicts (`dw: PASS · u: XFAIL`); `--format junit`/`tap`
@@ -79,18 +81,17 @@ why. `"xfail"` may instead be a map `{"nu": "reedline has no C-_"}` keyed by
 under those variants — the matching value lands in the record as the
 `reason` — and gates normally everywhere else, keeping the known break and
 its why next to the check instead of at the call site. (`optional` and
-`expect`/`xfail` are mutually exclusive.) Pass
-`--keep-going` to `elate run` to execute every step even after a failure (a
-failed run still exits non-zero). A `"group"` (string) names a test group:
+`expect`/`xfail` are mutually exclusive.) A `"group"` (string) names a test group:
 it and every following step belong to it (**sticky**) until another
 `"group"` — or `{"group": null}`, which ends the current group — so the run
 reports one verdict per group (`dw: PASS · u: XFAIL · cc: FAIL`). A
 verb-less `{"group": "dw"}` is a boundary marker; a comment/group marker
-runs nothing and takes no other keys.
+runs nothing and takes no other keys but `"role"` (see "After a failure").
 
 A top-level `"defaults"` block sets fallbacks for options every step would
 otherwise repeat: `"timeout"` (seconds, the fallback for any verb's step
-timeout), `"min_idle"` (the fallback for `wait: "idle"`), and
+timeout), `"min_idle"` (the fallback for `wait: "idle"`),
+`"on_failure"` (`stop`, `next-group`, `continue`; see "After a failure"), and
 `"keys_delivery"` / `"mouse_delivery"` (the default `delivery` of `keys`
 steps — `semantic`, `events`, `raw` — and of `mouse` steps — `macro`,
 `events`). A step's own option still wins; the defaults just replace the
@@ -168,8 +169,8 @@ expands one in place:
 of required names; `with` binds them (an unknown or missing parameter is an
 error). Other `{{var}}`s in a template are left for the scenario's own
 templating, so templates compose with `params`/`variants`. A `use` step
-takes only `use`, `with`, `comment`, and `group` (the group starts at the
-first expanded step); templates may `use` other templates. Paths inside
+takes only `use`, `with`, `comment`, `group`, and `role` (the group starts
+at the first expanded step); templates may `use` other templates. Paths inside
 template steps resolve against the scenario, like its own steps.
 `"include": ["lib/steps.json"]` reads templates from shared files (paths
 relative to the including file; an include file holds `templates` and may
@@ -458,6 +459,59 @@ compile-time code and lint/test results depend on session history, so only
 a throwaway session gives reproducible verdicts. `--emacs` with `-s` is a
 loud error (an existing session already runs its own binary).
 
+## After a failure
+
+`--on-failure MODE` (`run`, `matrix`; MCP `on_failure`) says what a failed
+step does to the steps after it:
+
+| mode | effect |
+|---|---|
+| `stop` (default) | ends the run |
+| `next-group` | skips to the next group, so every group gets a verdict without waiting out the steps that needed the failed one |
+| `continue` (= `--keep-going`) | runs every step |
+
+Set `"on_failure"` in `"defaults"` (scenario or `.elate.json`) to make a
+mode the default; the option wins. Steps that did not run are reported as
+`not-run` with a `reason`, and a run with a failure fails in every mode.
+
+A group can have a role, next to its name:
+
+```json
+{"steps": [
+  {"group": "connect", "role": "setup"},
+  {"eval": "(my-connect)"},
+  {"group": "list"},
+  {"assert": {"eval": "(my-list-p)"}},
+  {"group": "bye", "role": "cleanup"},
+  {"eval": "(my-delete-remote-session)"}]}
+```
+
+- `"setup"`: a failure in it ends the run in every mode.
+- `"cleanup"`: runs even after the run was ended, each step regardless of
+  failures before it, and for up to 30 s after the run's deadline (the MCP
+  tool's `timeout`). It does not run after Ctrl-C, after failed startup code
+  (no step ran), or when Emacs is gone.
+- `--keep-on-failure` keeps the session as the cleanup groups leave it. To
+  look at it as the failure left it, set `"skip": true` on their steps.
+- The name alone gives no role: a group called `cleanup` without
+  `"role": "cleanup"` is an ordinary group.
+
+**A stuck Emacs.** When a step fails (other than an `optional` or `xfail`
+one) and Emacs does not answer, elate samples the process into the sandbox
+(the step's `unresponsive.sample`) and, if steps are left to run, interrupts
+it once like `elate interrupt`. If that helps, the run goes on in its mode;
+if not, or if Emacs died or `emacsclient` is gone, the run ends there and
+its `error` says why.
+
+**What a failure shows.** The step's predicate, comment, and group; for a
+failed `wait until` or `eval` assertion of the form `(and A B C)`, the value
+of each part up to the nil one (`parts` in JSON) — the parts are evaluated
+once more for this, side effects included, unless an assertion took over
+2 s; and for the first failure the last lines of the screen. A failed run
+also writes `result.json` to its sandbox (`result_file`): the whole result,
+with the state and the complete `screen` of each failed step, readable after
+the session is gone.
+
 ## Version matrix
 
 ```sh
@@ -474,8 +528,11 @@ the rest. Without `--emacs`, each scenario runs on its own session `emacs`
 (else PATH's). Several scenario files form a scenario axis, each crossed
 with its variants and only the `--param` axes it references. The summary
 has one line per combo (`pass`/`FAIL`/`SKIP`/`FLAKY`), every failing step
-quoted under a failure, the skip reason, the kept sandbox (`log:`), and
-totals with wall time; `--format junit` writes a testsuite per scenario.
+quoted under a failure, the group verdicts, the skip reason, the failed
+combo's `result.json` (`result:`), and totals with wall time.
+`--on-failure`/`--keep-going` work as in `run`. `--format junit` writes a
+testsuite per scenario with a testcase per combo, or per group of each combo
+(the combo is its `classname`) if the scenario has groups.
 `--jobs N` runs N combos at once — TTY and headless ones; combos that open
 a window on your display stay serial unless `--parallel-gui`. Exit 0 unless
 a combo FAILed.

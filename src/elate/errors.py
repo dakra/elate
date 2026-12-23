@@ -25,6 +25,10 @@ class TransportError(ElateError):
     """emacsclient / tmux invocation failed at the transport level."""
 
 
+class ClientMissing(TransportError):
+    """The emacsclient program is gone: nothing can reach the session."""
+
+
 class EvalTimeout(ElateError):
     """The emacsclient subprocess hit its hard timeout (Emacs busy/blocked).
 

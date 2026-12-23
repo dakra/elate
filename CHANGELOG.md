@@ -28,6 +28,37 @@ Fixes from testing a macOS (NS) Emacs build with GUI sessions.
 - `session.json` is replaced in one step, so a command that reads it while
   another one writes it no longer fails with "corrupt session registry".
 
+Scenario runs that fail faster and say why, from about 1,250 calls of agents
+working on other packages.
+
+- **`--on-failure stop|next-group|continue`** for `run` and `matrix` (MCP
+  `on_failure`; `"on_failure"` in `"defaults"`): `next-group` skips the rest
+  of a failed group, so every group gets a verdict without waiting out the
+  steps that needed the failed one. `--keep-going` means `continue`, and
+  `matrix` has it too.
+- **`"role": "setup"` and `"role": "cleanup"`** next to a `"group"`: a
+  failed setup ends the run in every mode, a cleanup group runs even after
+  the run was ended.
+- **A stuck Emacs no longer costs every remaining step its timeout.** elate
+  samples it, interrupts it once, and ends the run if it still does not
+  answer. The run also ends at once when Emacs died or `emacsclient` is gone;
+  a wait for a session without `emacsclient` fails immediately.
+- **Failed steps show** the predicate of `wait until`, their comment and
+  group, and which part of an `(and …)` was nil; `run` prints the last screen
+  lines of the first failure. A failed run writes `result.json` with the
+  state and the whole screen of each failed step to its sandbox.
+- **`matrix` reports the verdict of each group** in its human, JSON, and
+  JUnit output. JUnit has a testcase per group of each combo (`classname` is
+  the combo) for scenarios with groups, so names and counts change there. A
+  run whose startup code failed has a failing testcase instead of none.
+- **`interrupt` gets a TTY Emacs out of a stuck timer**, which C-g cannot
+  quit, and out of the "Auto-save?" prompt that a second C-g opens there. It
+  reports with `recovered` whether Emacs answers afterwards, and with
+  `in_debugger` whether it sits in the Lisp debugger.
+- A live Emacs whose socket takes no more calls is reported as busy, not as
+  "Connection refused".
+- `screen_tail` leaves out blank lines.
+
 ## 0.17.0
 
 Feedback round from an agent that drove elate through a 55-run scenario

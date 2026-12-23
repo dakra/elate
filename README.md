@@ -665,8 +665,11 @@ elate -s existing run scenario.json # run against an existing session
   those when you'd rather assert exact counts.
 - The run stops at the **first failure**; the failed step embeds a
   state snapshot (same convention as everywhere else), later steps are
-  recorded as `not-run`. Exit `0` when everything passed, `1`
-  otherwise.
+  recorded as `not-run`. `--on-failure next-group` goes on with the next
+  `"group"`, `--keep-going` with every step; a group with
+  `"role": "cleanup"` runs in any case. A failed run writes the state and
+  the screen of each failed step to `result.json` in its sandbox. Exit `0`
+  when everything passed, `1` otherwise.
 - Fresh sessions are the default *on purpose*: lint executes
   compile-time code and lint/test results depend on session history, so
   only a throwaway session gives reproducible verdicts.
@@ -819,8 +822,8 @@ single job you can also run several local binaries via `elate matrix`.
 
 `elate matrix tests/*.json` runs every scenario × variant (on each
 scenario's own emacs when `--emacs` is omitted) and prints one line per
-combo — `pass`, `FAIL` (with every failing step quoted and the kept
-sandbox path), `SKIP` (an unmet `"requires"` precondition, e.g. a variant
+combo — `pass`, `FAIL` (with every failing step quoted, the verdict of
+each group, and the path of the saved result), `SKIP` (an unmet `"requires"` precondition, e.g. a variant
 that needs `$REMOTE_HOST`), or `FLAKY` (failed, then passed under
 `--retries N`) — plus totals and wall time. `-j N` runs TTY/headless
 combos in parallel (windowed GUI combos stay serial unless
@@ -1216,7 +1219,7 @@ responses embed a compact state snapshot so the model sees why):
 | `elate_faces_at` | faces, overlays, and every text property (with **values**) at a buffer position — by `line`+`col` or `pos`, and `run` adjacent cells in one call; assert a package's own text properties without repeated `get-text-property` evals |
 | `elate_wait` | wait for `stable` (buffer output settled for `quiet_ms` — comint/REPL/terminal) / `idle` (command-loop) / `text` (Python regexp) / `prompt` / `until` (an elisp predicate polled until non-nil) / `dead` |
 | `elate_describe` | structured docs + binding resolution for a key/function/variable/mode |
-| `elate_run_script` | execute a whole scenario script (by path) in one call: fresh session, steps, assertions, teardown; script failures are data (`ok` stays true — check `success`); `keep_on_failure` keeps the session for inspection |
+| `elate_run_script` | execute a whole scenario script (by path) in one call: fresh session, steps, assertions, teardown; script failures are data (`ok` stays true — check `success`); `on_failure` (`stop`, `next-group`, `continue`) says what a failed step does to the rest; `keep_on_failure` keeps the session for inspection |
 | `elate_record` | start/stop/status of an asciicast v2 recording of a TTY session (snap series stays CLI-only) |
 
 Sessions live in tmux and survive MCP reconnects; MCP tool calls are

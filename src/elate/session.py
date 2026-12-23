@@ -21,6 +21,7 @@ from typing import Any, Sequence
 
 from . import gui, procs, sandbox, screenshot
 from .errors import (
+    ClientMissing,
     ElateError,
     EvalTimeout,
     RpcError,
@@ -191,7 +192,8 @@ class Session:
         return argv
 
     def semantic(self) -> SemanticChannel:
-        return SemanticChannel(self.emacsclient, self.socket_path)
+        return SemanticChannel(self.emacsclient, self.socket_path,
+                               alive=self.is_alive)
 
     # -- registry ---------------------------------------------------------
 
@@ -1033,8 +1035,10 @@ def interrupt_session(name: str, sig: str = "auto",
     """Poke a wedged-but-alive session without killing it.
 
     TTY: send raw C-g over tmux -- works even when the semantic channel
-    is blocked, exactly as `keys C-g --raw` does; `sig` is ignored. GUI:
-    there is no raw channel, so signal the Emacs process instead.
+    is blocked, exactly as `keys C-g --raw` does. Code that C-g cannot
+    quit (a timer, anything under `inhibit-quit') is then broken off as
+    in a GUI session's `sig="auto"`; `sig` is ignored. GUI: there is no
+    raw channel, so signal the Emacs process instead.
     `sig="auto"` (default) is the C-g-like recovery: SIGUSR2 breaks the
     running code into the Lisp debugger, and as soon as the semantic
     channel answers again a scheduled `top-level` unwinds the debugger --
@@ -1070,7 +1074,30 @@ def interrupt_session(name: str, sig: str = "auto",
     sess.raw().send_kbd("C-g")
     sess.log("interrupt", ui=sess.ui, signal="raw-C-g",
              **({"via": via} if via else {}))
-    return {"name": name, "ui": sess.ui, "delivered": "raw-C-g"}
+    result = {"name": name, "ui": sess.ui, "delivered": "raw-C-g"}
+    deadline = time.monotonic() + 2.0
+    while time.monotonic() < deadline:
+        try:
+            probe = sess.semantic().rpc("idle", timeout=1.0)
+            if probe.get("in-debugger"):
+                result["in_debugger"] = True
+            return {**result, "recovered": True,
+                    "depth_after": probe.get("recursion-depth")}
+        except EvalTimeout:
+            pass
+        except (TransportError, RpcError):
+            return {**result, "recovered": False}
+        time.sleep(0.2)
+    if any("emergency escape" in line for line in screen_lines(sess)):
+        # A second C-g made Emacs ask "Auto-save?" and "Abort?" on the
+        # terminal; it reads nothing else until both are answered.
+        sess.raw().type_text("n\nn\n")
+    if not gui.signal_pid(sess.emacs_pid, signal.SIGUSR2, comm_hint="emacs"):
+        return {**result, "recovered": False}
+    sess.log("interrupt", ui=sess.ui, signal="SIGUSR2",
+             **({"via": via} if via else {}))
+    return {**result, "delivered": "raw-C-g + SIGUSR2",
+            **_recover_from_usr2(sess)}
 
 
 def _recover_from_usr2(sess: Session) -> dict[str, Any]:
@@ -1906,7 +1933,7 @@ def state_dump(sess: Session, compact: bool = True) -> dict[str, Any]:
 
 
 def _screen_tail(sess: Session, lines: int = 12) -> list[str]:
-    """Last non-blank lines of the tmux pane, robust to a redraw race.
+    """Last LINES non-blank lines of the tmux pane, robust to a redraw race.
 
     A capture taken while Emacs is mid-repaint comes back all-blank, which
     is exactly why a failed step used to embed an empty screen_tail. Retry
@@ -1915,13 +1942,36 @@ def _screen_tail(sess: Session, lines: int = 12) -> list[str]:
     """
     raw = sess.raw()
     for attempt in range(3):
-        screen = raw.capture_pane().rstrip("\n").splitlines()
-        if any(ln.strip() for ln in screen):
+        screen = [ln for ln in raw.capture_pane().splitlines() if ln.strip()]
+        if screen:
             return screen[-lines:]
         if attempt < 2:
             time.sleep(0.05)
     hist = raw.capture_pane(start=-lines * 4).rstrip("\n").splitlines()
     return [ln for ln in hist if ln.strip()][-lines:]
+
+
+def screen_lines(sess: Session) -> list[str]:
+    """The whole screen of a TTY session; for a GUI session the visible
+    text of each window under its buffer name, the selected window last."""
+    if sess.ui == "tty":
+        return sess.raw().capture_pane().rstrip("\n").splitlines()
+    leaves = _window_leaves(sess.semantic().rpc("state", None, True,
+                                                timeout=2.0).get("windows"))
+    leaves.sort(key=lambda leaf: leaf.get("selected") is True)
+    out: list[str] = []
+    for leaf in leaves:
+        out += [f"--- {leaf['buffer']} ---", *(leaf["text"] or "").splitlines()]
+    return out
+
+
+def _window_leaves(node: Any) -> list[dict[str, Any]]:
+    """The windows of a `state' layout tree, in layout order."""
+    if not isinstance(node, dict):
+        return []
+    if "children" not in node:
+        return [node]
+    return [leaf for child in node["children"] for leaf in _window_leaves(child)]
 
 
 def _compact_state(state: dict[str, Any]) -> dict[str, Any]:
@@ -1961,6 +2011,8 @@ def _wait_loop(sess: Session, timeout: float, what: str, probe) -> dict[str, Any
         sess.touch_activity()
         try:
             result = probe()
+        except ClientMissing:
+            raise  # no later probe can get through either
         except (EvalTimeout, TransportError, RpcError) as exc:
             # Busy Emacs, or a condition that cannot hold *yet* (e.g. the
             # waited-for buffer does not exist): keep polling until the
@@ -2072,6 +2124,8 @@ def wait_stable(
         try:
             data: dict[str, Any] | None = sess.semantic().rpc(
                 "buffer-tick", buffer, timeout=2.0)
+        except ClientMissing:
+            raise
         except (EvalTimeout, TransportError, RpcError) as exc:
             last_err = str(exc)
             data = None
@@ -2116,6 +2170,33 @@ def wait_prompt(sess: Session, timeout: float = 10.0) -> dict[str, Any]:
     return _wait_loop(sess, timeout, "an active minibuffer prompt", probe)
 
 
+def and_parts(sess: Session, form: str,
+              buffer: str | None = None) -> list[dict[str, str]]:
+    """The parts of the `and' FORM with their printed values, up to the
+    first nil one; [] for any other form, or when Emacs does not answer.
+
+    This evaluates the parts, side effects included."""
+    if "(and" not in form:
+        return []
+    b64 = base64.b64encode(form.encode("utf-8")).decode("ascii")
+    try:
+        return sess.semantic().rpc("and-parts", b64, 4.0, buffer,
+                                   timeout=5.0).get("parts") or []
+    except ElateError:
+        return []
+
+
+def explain_parts(parts: list[dict[str, str]]) -> str:
+    """:func:`and_parts` as lines to append to an error message."""
+    if not parts:
+        return ""
+    lines = [f"  {p['form']} => {p['value']}" for p in parts]
+    last = parts[-1]["value"]
+    if last != "nil" and not last.startswith(("error: ", "(timed out)")):
+        lines.append("  (no part is nil any more)")
+    return "\n" + "\n".join(lines)
+
+
 def wait_until(
     sess: Session,
     form: str,
@@ -2133,6 +2214,8 @@ def wait_until(
     deadline; a predicate for which an error means "not yet" (say, a
     buffer that does not exist yet) must absorb it itself:
     (ignore-errors ...) or (and (get-buffer "X") ...).
+    When an `and' form times out, its parts are evaluated once more and
+    the error names the nil one (see :func:`and_parts`).
     """
     deadline = time.monotonic() + timeout
 
@@ -2159,7 +2242,15 @@ def wait_until(
             return {"value": data.get("value"), "form": form}
         return None
 
-    return _wait_loop(sess, timeout, f"non-nil {form}", probe)
+    try:
+        return _wait_loop(sess, timeout, f"non-nil {form}", probe)
+    except WaitTimeout as exc:
+        parts = [] if "state_error" in exc.state \
+            else and_parts(sess, form, buffer)
+        if not parts:
+            raise
+        raise WaitTimeout(f"{exc}{explain_parts(parts)}",
+                          state={**exc.state, "parts": parts}) from None
 
 
 def wait_dead(sess: Session, timeout: float = 10.0) -> dict[str, Any]:

@@ -16,7 +16,7 @@ the Lisp debugger
 | normal key sequence that completes | `keys 'M-x foo RET'` (semantic, default) |
 | sequence that **opens a prompt and leaves it open** | `keys 'C-x C-f' --events` |
 | answering an already-open prompt | `type 'filename'` then `keys RET --events` |
-| Emacs is wedged/busy, nothing responds | `interrupt` (raw C-g on TTY; signals a GUI Emacs) |
+| Emacs is wedged/busy, nothing responds | `interrupt` (raw C-g on TTY, then a signal; a signal for a GUI Emacs) |
 | literal text into a buffer | `type 'hello'` (or `eval '(insert …)'` for bulk) |
 | drive a **subprocess** (shell/REPL): ^C, feed input | `send-process --char C-c` / `send-process 'cmd\n'` |
 
@@ -124,12 +124,15 @@ real pointer are GUI-only: GUI.md.
 ## A wedged Emacs, or one in the debugger
 
 - After an eval/keys timeout where Emacs stays busy (`info` shows
-  `busy: true`): `interrupt` unblocks it — raw C-g on TTY; on GUI it
-  breaks Emacs into the Lisp debugger with SIGUSR2 and unwinds it back to
-  top level (`--signal usr2` instead stays in the debugger so `debug show`
-  reveals where it was stuck). Never use `--signal int` to recover: SIGINT
-  *terminates* a GUI-only Emacs. Stop the session only if it stays wedged
-  after an interrupt.
+  `busy: true`): `interrupt` unblocks it — raw C-g on TTY; on GUI, and on
+  TTY if C-g does not help (it cannot quit a timer), it breaks Emacs into
+  the Lisp debugger with SIGUSR2 and unwinds it back to top level (GUI:
+  `--signal usr2` instead stays in the debugger so `debug show` reveals
+  where it was stuck). `recovered` in the result says whether Emacs answers
+  afterwards, `in_debugger` that it sits in the Lisp debugger (then `debug
+  abort`). Never use `--signal int` to recover: SIGINT *terminates* a
+  GUI-only Emacs. Stop the session only if it stays wedged after an
+  interrupt.
 - A session sitting in the Lisp debugger (code under test signalled and
   `*Backtrace*` popped up) is the opposite failure mode: it answers the
   channel and looks idle, but every key/eval lands inside the debugger.

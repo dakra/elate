@@ -98,7 +98,7 @@ Never sleep-and-poll. Never assume an effect happened — observe it.
 | normal key sequence that completes | `keys 'M-x foo RET'` (semantic, default) |
 | sequence that **opens a prompt and leaves it open** | `keys 'C-x C-f' --events` |
 | answering an already-open prompt | `type 'filename'` then `keys RET --events` |
-| Emacs is wedged/busy, nothing responds | `interrupt` (raw C-g on TTY; signals a GUI Emacs) |
+| Emacs is wedged/busy, nothing responds | `interrupt` (raw C-g on TTY, then a signal; a signal for a GUI Emacs) |
 | literal text into a buffer | `type 'hello'` (or `eval '(insert …)'` for bulk) |
 | drive a **subprocess** (shell/REPL): ^C, feed input | `send-process --char C-c` / `send-process 'cmd\n'` |
 
@@ -146,7 +146,9 @@ Details for all of these: INPUT.md and INSPECT.md.
 | drag-and-drop from outside, the real pointer | `dnd drop`, `pointer warp/query`, `window-info` | GUI.md |
 | reusable startup code, shell rc fixtures | `--eval-file`, `--profile`, `--home-seed` | SESSIONS.md |
 | other agents' sessions on this machine, leftovers | `list --mine`, `creator_state`, `ps`, `--ttl`, `purge` | SESSIONS.md |
-| turn a session into a regression test | `export-script`, `run`, `--keep-going` | SCRIPTING.md |
+| turn a session into a regression test | `export-script`, `run` | SCRIPTING.md |
+| one failed step drags the rest along, or skips the cleanup | `--on-failure next-group`, `"role": "setup"`/`"cleanup"` | SCRIPTING.md |
+| find out why a scenario step failed | `parts`, `result.json` in the sandbox, `run --keep-on-failure` | SCRIPTING.md |
 | elisp escaping inside JSON is painful | `.eld` scenarios, `elate convert` | SCRIPTING.md |
 | the same steps / setup in many scenarios | `"templates"` + `{"use": …}`, `"include"`, `.elate.json` | SCRIPTING.md |
 | a scenario needs a tool or env var that may be missing | `"requires"` → SKIP | SCRIPTING.md |
