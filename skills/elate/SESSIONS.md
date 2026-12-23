@@ -86,6 +86,7 @@ tag derived from the current conversation, which `--mine` selects:
 ```sh
 uvx elate start --name rx-a --ttl 30m
 uvx elate list --mine                 # just mine (or --owner NAME)
+uvx elate list --mine --names         # bare names, one per line
 uvx elate stop --mine                 # stop all of mine (also: --glob/--name-prefix)
 uvx elate purge --mine                # delete my stopped sandboxes
 ```

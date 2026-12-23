@@ -10,7 +10,7 @@ covers them; README has the human-oriented tour.
 
 ## Driving elate
 
-- Lifecycle: `elate start --name s --load ./pkg.el` … `elate stop s`.
+- Lifecycle: `elate start --name s --load ./pkg.el` … `elate stop s --purge`.
   Always name sessions; **always stop every session you started**
   (`elate list` shows leftovers). Most commands take `-s NAME` before the
   subcommand. Never stop a session whose `creator_state` is `other`: it
@@ -18,6 +18,8 @@ covers them; README has the human-oriented tour.
 - The loop is **act → wait → observe**: `keys`/`type`/`mouse`/`eval`/
   `send-process`, then `wait stable|idle|text|prompt|until '<pred>'`
   (never sleep-and-poll), then `state` (run it first when confused).
+  `keys`/`type`/`mouse … --then state|screen|buffer[=NAME]` does all three
+  in one call.
 - Semantic `keys` run as a macro through the command loop: they obey the
   active keymaps, close an open prompt (use `--events` to leave it open),
   and a bell aborts the rest. Check the result's `command` field when a

@@ -3,7 +3,7 @@
 How input reaches a session, what can swallow it, and how to get a session
 back when it stops answering. Every flag: REFERENCE.md.
 
-Contents: key delivery modes · when keys don't do what you sent · mouse ·
+Contents: key delivery modes · `--then` · when keys don't do what you sent · mouse ·
 subprocesses (`send-process`) · window-system focus · a wedged Emacs or
 the Lisp debugger
 
@@ -31,7 +31,27 @@ open for you to inspect (`state` shows prompt + candidates) and answer.
 
 `--events` delivery is **asynchronous**: the call returns once the keys
 are queued, so follow it with a `wait` (`wait prompt`, `wait idle`, …)
-before you observe.
+before you observe, or let `--then` do both.
+
+## Send, wait, and look in one call: `--then`
+
+`keys`, `type`, and `mouse` take `--then state|screen|buffer[=NAME]` (MCP
+`then`): once Emacs has handled the input — it is idle again, waits at a
+prompt, or sits in the debugger — the result gets a `then` object:
+
+```sh
+$ elate -s s keys 'M-x' --events --then state
+{"ok": true, "keys": "M-x", …, "then": {"buffer": " *Minibuf-1*", "line": 1,
+ "column": 4, "windows": ["*scratch*"], "prompt": {"prompt": "M-x ",
+ "contents": ""}, "echo": null}}
+```
+
+`screen` adds the screen (GUI: the visible text of each window), `buffer`
+the text of the selected buffer, `buffer=NAME` that of another one (`text` is
+null with a `text-error` if it does not exist). Delivery stays what you
+chose: a key that opens a prompt still needs `--events`. If Emacs stays busy
+for `--timeout` (`type`: 10 s), the call exits 3 like `wait`. It does not
+wait for subprocess output or timers; use `wait stable`/`wait until` there.
 
 In scenarios, `"defaults": {"keys_delivery": "events"}` makes events
 delivery the default for every `keys` step (SCRIPTING.md) — use it when

@@ -49,11 +49,11 @@ uvx elate start --name s --load ./my-pkg.el   # sandboxed TTY Emacs, pkg on load
 uvx elate -s s eval '(my-pkg-mode 1)'         # act
 uvx elate -s s wait idle                      # synchronize
 uvx elate -s s state                          # observe
-uvx elate stop s                              # ALWAYS stop your sessions when done
+uvx elate stop s --purge                      # ALWAYS stop your sessions when done
 ```
 
-- **Always name sessions** (`--name`) and `elate stop NAME` when done;
-  `elate list` shows leftovers.
+- **Always name sessions** (`--name`) and `elate stop NAME --purge` when
+  done; `elate list` shows leftovers.
 - Most commands need `-s NAME` **before** the subcommand: `elate -s s eval …`.
 - The sandbox `$HOME` is fake and there is **no network**: create fixture
   files via `eval` (`(with-temp-file "~/f" …)`) or `start --home-seed DIR`.
@@ -84,6 +84,13 @@ Never sleep-and-poll. Never assume an effect happened — observe it.
    other condition: `wait until '<pred>'` — never write an eval-poll loop.
    An elisp *error* from the predicate fails the wait at once; wrap it in
    `ignore-errors` if an error just means "not yet".
+   After `keys`, `type`, and `mouse`, **`--then` waits and observes in the
+   same call** (3 calls become 1):
+   ```sh
+   uvx elate -s s keys 'M-x' --events --then state      # prompt, echo, windows, point
+   uvx elate -s s keys 'g' --then buffer='*my-list*'    # + that buffer's text
+   uvx elate -s s type 'foo' --then screen              # + the screen
+   ```
 3. **Observe**: `state` is the one-call scene snapshot (buffer, mode, point,
    window layout, minibuffer prompt + completions, echo area, popup kinds,
    *Messages* tail, windows that appeared since the last call). When
@@ -127,6 +134,7 @@ Details for all of these: INPUT.md and INSPECT.md.
 
 | you want to… / you hit… | use | read |
 |---|---|---|
+| send input and see what it did in one call | `keys`/`type`/`mouse … --then state\|screen\|buffer[=NAME]` | INPUT.md |
 | keys vanish, a prompt closes, a bell aborts | `keys --events`, result `command`, `--no-abort-on-bell` | INPUT.md |
 | click a fringe/mode line, drag, scroll | `mouse --area`, `drag --steps`, `lines` | INPUT.md |
 | drive a shell, REPL, or terminal buffer | `send-process [--buffer B] [--process P]` | INPUT.md |
@@ -192,17 +200,18 @@ available in your session (someone registered the server — the plugin is
 CLI-first and does not register it for you), use them directly — do **not**
 register a duplicate; otherwise register it with
 `claude mcp add elate -- uvx elate mcp`. The 39 `elate_*` tools cover the core surface (`attach`, `resize`,
-`prune`, `stderr`, `export-script`, `convert`, `snap`, `matrix`, `install`, and `update` stay CLI-only); `prune`
-aliases `purge` and `stderr` aliases `logs`. Sessions are shared
+`prune`, `stderr`, `screen`, `export-script`, `convert`, `snap`, `matrix`, `install`, and `update` stay CLI-only); `prune`
+aliases `purge`, `stderr` aliases `logs`, and `screen` aliases `screenshot`. Sessions are shared
 between both (same names, same sandboxes), so you can mix.
 
 ## Cleanup checklist (always)
 
 ```sh
-uvx elate list            # anything still running?
-uvx elate stop NAME       # stop every session you started
+uvx elate list                 # anything still running?
+uvx elate stop NAME --purge    # stop every session you started, delete its sandbox
 ```
 
+- Leave out `--purge` to keep the transcript, e.g. for `export-script`.
 - `stop` ends Emacs and whatever it started (`killed` in the result);
   `elate ps NAME` lists a session's processes.
 - Other agents may share the machine: `list` marks each running session's
@@ -210,6 +219,6 @@ uvx elate stop NAME       # stop every session you started
   **never stop it**), `gone`/`unknown` (leftovers). `--mine` on
   `list`/`stop`/`purge` selects only yours; `start --ttl 30m` reaps a
   session you leak.
-- Stopped sandboxes keep their transcripts; `elate purge NAME` (or
+- Sandboxes stopped without `--purge` stay on disk; `elate purge NAME` (or
   `--glob 'run-*'` for failed scenario runs) deletes them. Details:
   SESSIONS.md.

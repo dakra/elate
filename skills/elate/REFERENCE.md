@@ -56,6 +56,7 @@ terminal (i.e. for programmatic use); `--json` / `--human` force either.
 - [`elate describe`](#elate-describe)
 - [`elate mcp`](#elate-mcp)
 - [`elate screenshot`](#elate-screenshot)
+- [`elate screen`](#elate-screen)
 - [`elate menu`](#elate-menu)
 - [`elate pixel`](#elate-pixel)
 - [`elate logs`](#elate-logs)
@@ -132,6 +133,7 @@ When code under test signals an error and *Backtrace* pops up, the session sits 
 list known sessions
 
 - `[name]` -- only this session (or use -s NAME)
+- `--names` -- print just the names, one per line (also when piped; with --json: {"names": [...]})
 - `--status {running,stopped,all}` (default: all) -- filter by liveness: running, stopped (stopped/dead/corrupt), or all (default)
 - `--owner NAME` -- only sessions started with --owner NAME
 - `--mine` -- same as --owner with this agent's default owner tag ($ELATE_OWNER, else the Claude Code session)
@@ -199,6 +201,7 @@ Send a key sequence. Semantic keys run through the command loop and obey the foc
 - `--raw` -- deliver as raw terminal bytes via tmux
 - `--events` -- semantic, but queue on unread-command-events (non-blocking; use for sequences that open a prompt)
 - `--no-abort-on-bell` -- deliver via unread-command-events so a command that rings the bell (e.g. evil insert off the prompt row) beeps instead of aborting the whole sequence; asynchronous -- follow with a wait. Semantic keys run through the command loop and obey active keymaps (evil state etc.)
+- `--then state|screen|buffer[=NAME]` -- then wait until Emacs has handled the input (it is idle or waits at a prompt) and add what it shows to the result: selected buffer and point, windows, prompt, echo area, and with screen the screen (gui: the windows' visible text), with buffer the text of the selected or the named buffer. Exits 3 if Emacs stays busy. It does not wait for output of a subprocess
 - `--timeout TIMEOUT` (default: 15)
 - mutually exclusive: `--semantic | --raw`
 
@@ -208,6 +211,7 @@ type literal text (raw channel on tty; queued events on gui)
 
 Type literal text as if at the keyboard. TTY: raw terminal bytes via tmux. GUI: queued key events through the command loop -- needs a responsive Emacs and is capped at 10000 characters (for bulk text, eval an insert instead). Text starting with a dash needs '--' first: elate -s N type -- '-foo'.
 
+- `--then state|screen|buffer[=NAME]` -- then wait until Emacs has handled the input (it is idle or waits at a prompt) and add what it shows to the result: selected buffer and point, windows, prompt, echo area, and with screen the screen (gui: the windows' visible text), with buffer the text of the selected or the named buffer. Exits 3 if Emacs stays busy. It does not wait for output of a subprocess
 - `text`
 
 ## elate send-process
@@ -252,6 +256,7 @@ synthesize a mouse interaction (semantic; works for tty and gui)
 - `--direction {up,down}` (default: down) -- wheel: scroll direction
 - `--count N` (default: 1) -- wheel: number of notches
 - `--events` -- queue on unread-command-events instead of the synchronous default (use when the triggered command itself reads input)
+- `--then state|screen|buffer[=NAME]` -- then wait until Emacs has handled the input (it is idle or waits at a prompt) and add what it shows to the result: selected buffer and point, windows, prompt, echo area, and with screen the screen (gui: the windows' visible text), with buffer the text of the selected or the named buffer. Exits 3 if Emacs stays busy. It does not wait for output of a subprocess
 - `--timeout SECS` (default: 15)
 
 ## elate focus
@@ -470,6 +475,14 @@ serve all of the above as MCP tools over stdio (for AI harnesses)
 ## elate screenshot
 
 capture the screen: text for tty sessions, PNG for gui sessions
+
+- `-o, --output FILE` -- output file (tty default: stdout; gui default: ./elate-<session>-<time>.png)
+- `--ansi` -- tty only: include ANSI color escapes
+- `--region X,Y,W,H` -- gui only: crop to this rectangle in frame pixels (logical pixels from the frame's top-left, the space window-pixel-edges uses); needs elate[image]
+- `--window BUFFER` -- gui only: crop to the body of the window showing BUFFER (default: the selected window); needs elate[image]
+- `--points` -- gui only: scale the PNG to points (logical pixels) instead of device pixels -- on a Retina display the capture is 2x; needs elate[image]
+
+## elate screen
 
 - `-o, --output FILE` -- output file (tty default: stdout; gui default: ./elate-<session>-<time>.png)
 - `--ansi` -- tty only: include ANSI color escapes

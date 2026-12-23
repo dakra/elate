@@ -132,6 +132,8 @@ def _fail(exc: Exception, sess: S.Session | None = None) -> str:
     # "state" in the error payload is the actual snapshot (not state.state).
     if isinstance(exc, WaitTimeout):
         payload.update(exc.state)
+        if "state_error" in payload and sess is not None and sess.is_alive():
+            payload["error"] = f"{message} -- {S.stuck_hint(sess)}"
     elif isinstance(exc, SessionNotFound):
         payload["known_sessions"] = [s["name"] for s in S.list_sessions()]
     elif sess is not None:
@@ -139,7 +141,27 @@ def _fail(exc: Exception, sess: S.Session | None = None) -> str:
             payload.update(S.state_dump(sess))
         except Exception:  # diagnostics must never mask the real error
             pass
+        if isinstance(exc, EvalTimeout) and "state_error" in payload:
+            payload["error"] = f"{message} -- {S.stuck_hint(sess)}"
     return _json(payload)
+
+
+_THEN = (
+    "Then wait until Emacs has handled the input (it is idle or waits at a "
+    "prompt) and return what it shows under 'then', saving an elate_wait and "
+    "an elate_state call: selected buffer and point, windows, prompt, echo "
+    "area. 'state': just that; 'screen': plus the screen (GUI: the windows' "
+    "visible text); 'buffer' or 'buffer=NAME': plus the text of the selected "
+    "or the named buffer. It does not wait for output of a subprocess.")
+
+
+def _then(sess: S.Session, result: dict[str, Any], then: str | None,
+          sent: float, raw: bool = False, timeout: float = 10.0) -> str:
+    """The reply of an input tool: RESULT, plus what THEN asks for."""
+    if then:
+        result = {**result, "then": S.observe(sess, then, sent, raw=raw,
+                                              timeout=timeout, via="mcp")}
+    return _ok(result)
 
 
 def _load(session: str, require_alive: bool = True) -> S.Session:
@@ -613,11 +635,13 @@ def elate_keys(
     timeout: Annotated[float, Field(gt=0, le=120, description=(
         "Seconds before a semantic delivery is declared blocked "
         "(0 < timeout <= 120)."))] = 15.0,
+    then: Annotated[str | None, Field(description=_THEN)] = None,
 ) -> str:
     """Send a key sequence to the session.
 
-    After sending, elate_wait (condition='prompt' if you opened one, else
-    'idle') and then elate_state to observe the effect. If a semantic
+    Pass then='state' to see the effect in the same call. Otherwise
+    elate_wait (condition='prompt' if you opened one, else 'idle') and then
+    elate_state to observe it. If a semantic
     delivery times out, the keys probably left Emacs reading input --
     retry with delivery='events' or 'raw'.
 
@@ -632,14 +656,19 @@ def elate_keys(
     sess = None
     try:
         sess = _load(session)
+        if then:
+            S.parse_then(then)  # reject a bad value before sending anything
         sess.log("keys", keys=keys, channel="raw" if delivery == "raw" else "semantic",
                  method="events" if delivery == "events" else "macro", via="mcp")
+        sent = time.monotonic()
         if delivery == "raw":
             sess.raw().send_kbd(keys)
-            return _ok({"keys": keys, "channel": "raw"})
+            return _then(sess, {"keys": keys, "channel": "raw"}, then, sent,
+                         raw=True, timeout=timeout)
         method = "events" if delivery == "events" else "macro"
         data = sess.semantic().rpc("keys", keys, method, timeout=timeout)
-        return _ok({"keys": keys, "channel": "semantic", **data})
+        return _then(sess, {"keys": keys, "channel": "semantic", **data},
+                     then, sent, timeout=timeout)
     except Exception as exc:
         return _fail(exc, sess)
 
@@ -658,6 +687,7 @@ def elate_type(
         "characters: GUI typing is per-character through the command "
         "loop, so large text means a long-busy session -- use elate_eval "
         "with insert for bulk text."))],
+    then: Annotated[str | None, Field(description=_THEN)] = None,
 ) -> str:
     """Type literal text into the session as if at the keyboard.
 
@@ -675,9 +705,13 @@ def elate_type(
     sess = None
     try:
         sess = _load(session)
+        if then:
+            S.parse_then(then)
         sess.log("type", text=text, via="mcp",
                  channel="raw" if sess.ui == "tty" else "events")
-        return _ok(S.deliver_type(sess, text))
+        sent = time.monotonic()
+        result = S.deliver_type(sess, text)
+        return _then(sess, result, then, sent, raw=result["channel"] == "raw")
     except Exception as exc:
         return _fail(exc, sess)
 
@@ -834,6 +868,7 @@ def elate_mouse(
         "reads input (menus, prompts)."))] = "macro",
     timeout: Annotated[float, Field(gt=0, le=120, description=(
         "Seconds before a synchronous dispatch is declared blocked."))] = 15.0,
+    then: Annotated[str | None, Field(description=_THEN)] = None,
 ) -> str:
     """Synthesize a mouse interaction at a buffer position or window part.
 
@@ -845,8 +880,7 @@ def elate_mouse(
     scrolling, region-by-drag). The target must be visible in a window.
     The result reports the resolved posn (buffer, area, pos, frame
     pixel x/y) and, for drag, the same under 'to'.
-    After 'events' delivery, elate_wait condition='idle' then elate_state
-    to observe the effect. Caveat (config='bare' only): stock Emacs
+    Pass then='state' to see the effect in the same call. Caveat (config='bare' only): stock Emacs
     silently ignores a mouse-2 click within 0.35s of a wheel scroll
     (mouse-wheel-inhibit-click-time); the default 'minimal' config
     disables that for deterministic runs.
@@ -860,8 +894,12 @@ def elate_mouse(
                       to_col=to_col, to_part=to_part, to_x=to_x, to_y=to_y,
                       to_dx=to_dx, to_dy=to_dy, direction=direction,
                       count=count, steps=steps, delivery=delivery)
+        if then:
+            S.parse_then(then)
+        sent = time.monotonic()
         sess.log("mouse", via="mcp", **kwargs)
-        return _ok(S.mouse_event(sess, timeout=timeout, **kwargs))
+        return _then(sess, S.mouse_event(sess, timeout=timeout, **kwargs),
+                     then, sent, timeout=timeout)
     except Exception as exc:
         return _fail(exc, sess)
 

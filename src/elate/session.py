@@ -494,13 +494,15 @@ def list_sessions(creators: bool = True) -> list[dict[str, Any]]:
         try:
             sess = load_session(entry.name)
         except ElateError as exc:
-            out.append({"name": entry.name, "status": "corrupt", "error": str(exc)})
+            out.append({"name": entry.name, "alive": False,
+                        "status": "corrupt", "error": str(exc)})
             continue
         alive = sess.is_alive()
         status = "running" if alive else ("dead" if sess.status == "running" else sess.status)
         record = {
             "name": sess.name,
             "ui": sess.ui,
+            "alive": alive,
             "status": status,
             "emacs_version": sess.emacs_version,
             "uptime": round(now - sess.created_at, 1) if alive else None,
@@ -1993,6 +1995,12 @@ def _compact_state(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+def stuck_hint(sess: Session) -> str:
+    """How to get a stuck Emacs back, for the end of an error message."""
+    return (f"Emacs is still busy; unwedge it with `elate -s {sess.name} "
+            "interrupt` (MCP: elate_interrupt)")
+
+
 def _still_running(sess: Session) -> bool:
     """Whether SESS is still running, re-reading its registry (another
     process or thread may have stopped it since SESS was loaded)."""
@@ -2062,6 +2070,78 @@ def wait_idle(sess: Session, min_idle: float = 0.2, timeout: float = 10.0) -> di
         return None
 
     return _wait_loop(sess, timeout, f"idle >= {min_idle:g}s", probe)
+
+
+def parse_then(spec: str) -> tuple[str, str | None]:
+    """(view, buffer name) of a "then" argument (see :func:`observe`)."""
+    view, sep, name = spec.partition("=")
+    if view not in ("state", "screen", "buffer") or (
+            sep and (view != "buffer" or not name)):
+        raise UsageError("expected state, screen, buffer, or buffer=NAME, "
+                         f"got {spec!r}")
+    return view, name or None
+
+
+def observe(sess: Session, then: str, sent: float, raw: bool = False,
+            timeout: float = 10.0, via: str | None = None) -> dict[str, Any]:
+    """Wait until Emacs has handled the input delivered since SENT (a
+    time.monotonic() instant), then return a compact view of the result.
+
+    Handled means idle again, which includes waiting at a prompt, or
+    parked in the debugger; an Emacs that stays busy raises WaitTimeout.
+    With RAW the input came as terminal bytes, which may still be on
+    their way while Emacs looks idle. The view has the selected window's
+    buffer with point, the windows' buffers, the prompt, and the echo
+    area; THEN (see :func:`parse_then`) adds the "screen" (see
+    :func:`screen_lines`; empty lines in a row become one) or a buffer's
+    "text".
+    """
+    view, name = parse_then(then)
+    tag = {"via": via} if via else {}
+    sess.log("wait", condition="idle", timeout=timeout, **tag)
+    deadline = time.monotonic() + timeout
+
+    def handled() -> dict[str, Any] | None:
+        # The whole budget: a probe that gives up early leaves a message in
+        # the echo area this is about to report.
+        data = sess.semantic().rpc(
+            "idle", timeout=max(0.5, deadline - time.monotonic()))
+        idle = data.get("idle")
+        if data.get("in-debugger"):
+            return data
+        if (data.get("input-pending") or data.get("unread")
+                or not isinstance(idle, (int, float)) or idle < 0.2):
+            return None
+        waited = time.monotonic() - sent
+        return None if raw and idle > waited and waited < 1.0 else data
+
+    _wait_loop(sess, timeout, "Emacs to be idle after the input", handled)
+    state = sess.semantic().rpc("state", None, True)
+    prompt = state.get("minibuffer")
+    out: dict[str, Any] = {
+        **{k: state.get(k) for k in ("buffer", "line", "column")},
+        "windows": [w.get("buffer") for w in _window_leaves(state.get("windows"))],
+        "prompt": {k: prompt.get(k) for k in ("prompt", "contents")}
+        if prompt else None,
+        "echo": state.get("echo"),
+        **{k: state[k] for k in ("popups", "in-debugger") if state.get(k)},
+    }
+    if view == "screen":
+        sess.log("screenshot", ansi=False, output=None, **tag)
+        screen = "\n".join(ln.rstrip() for ln in screen_lines(sess))
+        out["screen"] = re.sub(r"\n{3,}", "\n\n", screen).strip("\n")
+    elif view == "buffer":
+        sess.log("buffer", name=name, **tag)
+        try:
+            data = sess.semantic().rpc("buffer", name)
+            out.update({"text-buffer": data.get("name"),
+                        "text": data.get("text") or ""})
+        except RpcError as exc:  # say, the input did not create it
+            out.update({"text-buffer": name, "text": None,
+                        "text-error": str(exc)})
+    else:
+        sess.log("state", buffer=state.get("buffer"), **tag)
+    return out
 
 
 def wait_text(

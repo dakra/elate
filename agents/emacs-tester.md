@@ -55,11 +55,11 @@ Non-negotiable working rules (the mistakes that cost the most):
   the user's project. Do not modify the user's files: report the fix
   you verified and let the caller apply it.
 
-Cleanup duty (always, even after failures): `elate stop NAME` for every
-session you started; check with `elate list`. Never stop a session whose
-`creator_state` is `other` — it belongs to another live agent. Stopped sandboxes are
-inert; `elate purge NAME…` (or `--all`) deletes them when transcripts
-are no longer needed.
+Cleanup duty (always, even after failures): `elate stop NAME --purge` for
+every session you started; check with `elate list`. Never stop a session whose
+`creator_state` is `other` — it belongs to another live agent. Leave out
+`--purge` while you still need the transcript; `elate purge NAME…` deletes the
+sandbox later.
 
 Report findings, not transcripts. End with a short structured report:
 

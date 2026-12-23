@@ -12,6 +12,7 @@ import signal
 import shlex
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any, NamedTuple, NoReturn
 
@@ -106,6 +107,27 @@ def _add_policy_args(sp: argparse.ArgumentParser) -> None:
                          ".elate.json at or above the scenario's directory)")
 
 
+def _add_then_arg(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--then", type=_then_arg,
+                    metavar="state|screen|buffer[=NAME]",
+                    help="then wait until Emacs has handled the input (it is "
+                         "idle or waits at a prompt) and add what it shows "
+                         "to the result: selected buffer and point, windows, "
+                         "prompt, echo area, and with screen the screen (gui: "
+                         "the windows' visible text), with buffer the text "
+                         "of the selected or the named buffer. Exits 3 if "
+                         "Emacs stays busy. It does not wait for output of a "
+                         "subprocess")
+
+
+def _then_arg(value: str) -> str:
+    try:
+        S.parse_then(value)
+    except UsageError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+    return value
+
+
 def _parse_xy(value: str) -> tuple[int, int]:
     """'X,Y' integers."""
     parts = value.split(",")
@@ -145,20 +167,58 @@ def _fmt_duration(seconds: float) -> str:
 class _ElateParser(argparse.ArgumentParser):
     """Argparse parser that hints at the global-flag ordering footgun.
 
-    The global flags (`-s/--session`, `--json`, `--human`) live on the
-    top-level parser, so they must precede the subcommand: `elate -s NAME
-    stop`, not `elate stop -s NAME`. The latter trips argparse's
-    "unrecognized arguments" path with a bare error; we append a pointer
-    to the right ordering when a session flag is what got stranded.
+    The global flags (`-s/--session`, `--json`, `--human`, `--field`)
+    live on the top-level parser, so they must precede the subcommand:
+    `elate -s NAME stop`, not `elate stop -s NAME`. The latter trips
+    argparse's "unrecognized arguments" path with a bare error; we append
+    a pointer to the right ordering when a global flag got stranded.
+
+    With `basics` set, the help starts with :func:`_basics`, so that even
+    `elate start --help | head` shows them.
     """
 
+    basics = False
+
+    _GLOBAL_FLAGS = {"-s": "-s NAME", "--session": "-s NAME",
+                     "--field": "--field NAME", "--json": "--json",
+                     "--human": "--human"}
+
+    def format_help(self) -> str:
+        text = super().format_help()
+        if not self.basics:
+            return text
+        lines = [f"  {command:<36} {purpose}" for command, purpose in _basics()]
+        return "\n".join(["The basics:", *lines, f"  Agents: {_LOAD_SKILL}.",
+                          "", text])
+
     def error(self, message: str) -> NoReturn:
-        if message.startswith("unrecognized arguments") and (
-            "-s" in message.split() or "--session" in message
-        ):
-            message += ("\n(global flags go before the subcommand: "
-                        "`elate -s NAME <command>`)")
+        if message.startswith("unrecognized arguments"):
+            words = [w.split("=")[0] for w in message.split()]
+            stray = dict.fromkeys(self._GLOBAL_FLAGS[w] for w in words
+                                  if w in self._GLOBAL_FLAGS)
+            if stray:
+                message += ("\n(global flags go before the subcommand: "
+                            f"`elate {' '.join(stray)} <command>`)")
+        elif self.prog.endswith(" snap") and "required: action" in message:
+            message += ("\n(for the current screen: "
+                        "`elate -s NAME screenshot`)")
         super().error(message)
+
+
+def _basics(name: str = "NAME") -> list[tuple[str, str]]:
+    """The commands every caller needs, with what they are for."""
+    return [
+        (f"elate -s {name} wait until '<pred>'",
+         "wait for an effect; never sleep"),
+        (f"elate -s {name} keys 'x' --then state",
+         "send input, wait, see what it did"),
+        (f"elate -s {name} eval --raw '<form>'", "print the bare value"),
+        (f"elate -s {name} interrupt", "get a stuck Emacs back"),
+        (f"elate stop {name} --purge", "at the end: stop, delete the sandbox"),
+    ]
+
+
+_LOAD_SKILL = "load the elate skill for the rest"
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -195,7 +255,10 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("-s", "--session", metavar="NAME", help="session to operate on")
     sub = p.add_subparsers(dest="command", required=True)
 
+    p.basics = True
+
     sp = sub.add_parser("start", help="start a new sandboxed session")
+    sp.basics = True
     sp.add_argument("--name",
                     help="session name (default: an auto-generated "
                          "elate-<hex>; the chosen name is in the result, so "
@@ -354,6 +417,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("list", help="list known sessions")
     sp.add_argument("name", nargs="?",
                     help="only this session (or use -s NAME)")
+    sp.add_argument("--names", action="store_true",
+                    help="print just the names, one per line (also when "
+                         "piped; with --json: {\"names\": [...]})")
     sp.add_argument("--status", choices=["running", "stopped", "all"],
                     default="all",
                     help="filter by liveness: running, stopped (stopped/dead/"
@@ -492,6 +558,7 @@ def build_parser() -> argparse.ArgumentParser:
                          "sequence; asynchronous -- follow with a wait. "
                          "Semantic keys run through the command loop and "
                          "obey active keymaps (evil state etc.)")
+    _add_then_arg(sp)
     sp.add_argument("--timeout", type=float, default=15.0)
 
     sp = sub.add_parser(
@@ -504,6 +571,7 @@ def build_parser() -> argparse.ArgumentParser:
                     "bulk text, eval an insert instead). Text starting "
                     "with a dash needs '--' first: elate -s N type -- "
                     "'-foo'.")
+    _add_then_arg(sp)
     sp.add_argument("text")
 
     sp = sub.add_parser(
@@ -605,6 +673,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="queue on unread-command-events instead of the "
                          "synchronous default (use when the triggered "
                          "command itself reads input)")
+    _add_then_arg(sp)
     sp.add_argument("--timeout", type=float, default=15.0, metavar="SECS")
 
     sp = sub.add_parser("focus", help="inject a window-system focus event "
@@ -1061,7 +1130,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("mcp", help="serve all of the above as MCP tools over "
                                "stdio (for AI harnesses)")
 
-    sp = sub.add_parser("screenshot", help="capture the screen: text for tty "
+    sp = sub.add_parser("screenshot", aliases=["screen"], help="capture the screen: text for tty "
                                            "sessions, PNG for gui sessions")
     sp.add_argument("-o", "--output", metavar="FILE",
                     help="output file (tty default: stdout; gui default: "
@@ -1534,6 +1603,12 @@ def cmd_start(args: argparse.Namespace) -> Result:
     notice = install.throttled_notice(install.staleness_notice())
     if notice:
         print(notice, file=sys.stderr)
+    if code == 0:
+        info["next"] = [f"{command}  # {purpose}"
+                        for command, purpose in _basics(sess.name)]
+        info["next"].append(_LOAD_SKILL)
+        if S.default_owner():  # an agent; a person at a terminal has --help
+            human += "\nnext:\n  " + "\n  ".join(info["next"])
     return info, human, code
 
 
@@ -1668,6 +1743,9 @@ def cmd_list(args: argparse.Namespace) -> Result:
         sessions = [s for s in sessions
                     if s.get("idle_for") is not None
                     and s["idle_for"] >= older_than]
+    if args.names:
+        names = [s["name"] for s in sessions]
+        return {"names": names}, "\n".join(names), 0
     if not sessions:
         what = (f"no session named {name!r}" if name else
                 f"no sessions inert for {_fmt_duration(older_than)}"
@@ -1787,6 +1865,7 @@ def cmd_keys(args: argparse.Namespace) -> Result:
                          "modes; drop --raw")
     sess = _require_session(args)
     method = "events" if queued else "macro"
+    sent = time.monotonic()
     sess.log("keys", keys=args.keys,
              channel="raw" if args.raw else "semantic", method=method)
     if args.raw:
@@ -1796,22 +1875,55 @@ def cmd_keys(args: argparse.Namespace) -> Result:
         try:
             data = sess.semantic().rpc("keys", args.keys, method, timeout=args.timeout)
         except EvalTimeout as exc:
+            if "C-g" in args.keys.split():
+                raise  # an attempt to get Emacs back, not a prompt left open
             raise EvalTimeout(
-                f"{exc}\nHint: the key sequence may have left Emacs reading input. "
-                "Retry with --events (queued delivery) or --raw."
+                f"{exc}\nHint: the key sequence may have left Emacs reading "
+                "input; deliver such keys with --events (queued) or --raw"
             ) from exc
         result = {"keys": args.keys, "channel": "semantic", **data}
     msg = f"sent {args.keys!r} ({result['channel']})"
     if result.get("command"):
         msg += f" -> {result['command']}"
-    return result, msg, 0
+    return _with_then(args, sess, result, msg, sent, raw=args.raw,
+                      timeout=args.timeout)
+
+
+def _with_then(args: argparse.Namespace, sess: S.Session,
+               result: dict[str, Any], msg: str, sent: float,
+               raw: bool = False, timeout: float = 10.0) -> Result:
+    """RESULT and MSG of an input command, plus what --then asks for."""
+    if not args.then:
+        return result, msg, 0
+    seen = S.observe(sess, args.then, sent, raw=raw, timeout=timeout)
+    lines = [msg, f"buffer: {seen['buffer']} ({seen['line']}:{seen['column']})"
+                  f"  windows: {', '.join(map(str, seen['windows']))}"]
+    if seen["prompt"]:
+        lines.append(f"prompt: {seen['prompt']['prompt'] or ''}"
+                     f"{seen['prompt']['contents'] or ''}")
+    if seen["echo"]:
+        lines.append(f"echo: {seen['echo']}")
+    if seen.get("popups"):
+        lines.append(f"popups: {', '.join(seen['popups'])}")
+    if seen.get("in-debugger"):
+        lines.append("in the Lisp debugger: `debug show`, `debug abort`")
+    if "screen" in seen:
+        lines += ["--- screen ---", seen["screen"].rstrip()]
+    elif seen.get("text-error"):
+        lines.append(f"text: {seen['text-error']}")
+    elif "text" in seen:
+        lines += [f"--- {seen['text-buffer']} ---", seen["text"]]
+    return {**result, "then": seen}, "\n".join(lines), 0
 
 
 def cmd_type(args: argparse.Namespace) -> Result:
     sess = _require_session(args)
     sess.log("type", text=args.text, channel="raw" if sess.ui == "tty" else "events")
+    sent = time.monotonic()
     result = S.deliver_type(sess, args.text)
-    return result, f"typed {len(args.text)} chars ({result['channel']})", 0
+    return _with_then(args, sess, result,
+                      f"typed {len(args.text)} chars ({result['channel']})",
+                      sent, raw=result["channel"] == "raw")
 
 
 def cmd_send_process(args: argparse.Namespace) -> Result:
@@ -1865,12 +1977,13 @@ def cmd_mouse(args: argparse.Namespace) -> Result:
         delivery="events" if args.events else "macro",
     )
     sess.log("mouse", **kwargs)
+    sent = time.monotonic()
     data = S.mouse_event(sess, timeout=args.timeout, **kwargs)
     human = (f"{args.action} mouse-{args.button} at {_human_posn(data)} "
              f"({data.get('delivered')})")
     if data.get("to"):
         human += f" -> {_human_posn(data['to'])}"
-    return data, human, 0
+    return _with_then(args, sess, data, human, sent, timeout=args.timeout)
 
 
 def _human_posn(d: dict[str, Any]) -> str:
@@ -3941,6 +4054,7 @@ _COMMANDS = {
     "dnd": cmd_dnd,
     "describe": cmd_describe,
     "screenshot": cmd_screenshot,
+    "screen": cmd_screenshot,  # alias
     "wait": cmd_wait,
     "run": cmd_run,
     "export-script": cmd_export_script,
@@ -3994,6 +4108,8 @@ def main(argv: list[str] | None = None) -> int:
         # warn and let --field/--raw own the output as documented.
         print("elate: --field/--raw already choose the output; "
               "ignoring --json/--human", file=sys.stderr)
+    if args.command == "list" and args.names and not args.json:
+        args.human = True
     if args.command == "convert" and not args.json and not args.output:
         # `elate convert a.json > a.eld` must write the converted text.
         args.human = True
@@ -4090,6 +4206,21 @@ def _trap_termination() -> dict[int, Any]:
     return previous
 
 
+def _hint_stuck(args: argparse.Namespace, message: str,
+                stuck: bool | None = None) -> str:
+    """MESSAGE of a timeout, plus the way out if Emacs is still STUCK
+    (None: find out)."""
+    if stuck is False or "interrupt`" in message or not args.session:
+        return message
+    try:
+        sess = S.load_session(args.session)
+        if sess.is_busy() if stuck is None else sess.is_alive():
+            return f"{message} -- {S.stuck_hint(sess)}"
+    except ElateError:
+        pass
+    return message
+
+
 def _dispatch(args: argparse.Namespace, field: str | None) -> int:
     try:
         if getattr(args, "mine", False):
@@ -4104,26 +4235,28 @@ def _dispatch(args: argparse.Namespace, field: str | None) -> int:
     except WaitTimeout as exc:
         # Exit 3: distinct from generic errors (1) and argparse usage (2),
         # so scripts can tell "condition did not happen" apart.
+        message = _hint_stuck(args, str(exc), "state_error" in exc.state)
         if args.json:
             # exc.state is a state_dump: {"state": ..., "screen_tail": ...,
             # "last_probe_error": ...}; spread it so "state" is the actual
             # snapshot rather than nesting as state.state.
-            print(json.dumps({"ok": False, "error": str(exc), **exc.state},
+            print(json.dumps({"ok": False, "error": message, **exc.state},
                              ensure_ascii=False))
         else:
-            print(f"elate: {exc}", file=sys.stderr)
+            print(f"elate: {message}", file=sys.stderr)
             print(json.dumps(exc.state, ensure_ascii=False, indent=2), file=sys.stderr)
         return 3
     except EvalTimeout as exc:
         # A subclass of ElateError; handled first so an attached --on-timeout
         # `sample` backtrace is spread into the JSON (and printed for humans).
-        payload: dict[str, Any] = {"ok": False, "error": str(exc)}
+        message = _hint_stuck(args, str(exc))
+        payload: dict[str, Any] = {"ok": False, "error": message}
         if getattr(exc, "sample", None):
             payload["sample"] = exc.sample
         if args.json:
             print(json.dumps(payload, ensure_ascii=False))
         else:
-            print(f"elate: {exc}", file=sys.stderr)
+            print(f"elate: {message}", file=sys.stderr)
             sample = getattr(exc, "sample", None)
             if sample and sample.get("backtrace"):
                 print(f"--- sample ({sample.get('tool')}) ---", file=sys.stderr)

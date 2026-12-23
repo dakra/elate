@@ -59,6 +59,23 @@ working on other packages.
   "Connection refused".
 - `screen_tail` leaves out blank lines.
 
+Fewer calls to act and look, and errors that name the next step.
+
+- **`keys`, `type`, and `mouse` take `--then state|screen|buffer[=NAME]`**
+  (MCP `then`): wait until Emacs has handled the input, then return the
+  selected buffer and point, the windows, the prompt, and the echo area, plus
+  the screen or a buffer's text.
+- Every timeout of a session whose Emacs is stuck names `interrupt` as the
+  way out, not only that of `eval`; `keys C-g` no longer suggests `--events`.
+- **The basics are in the CLI's output**, for agents that never load the
+  skill: `elate --help` and `elate start --help` begin with them, and the
+  result of `start` has them as `next`, with the session's name filled in.
+- `list` entries have `alive`, like `info`, and `list --names` prints one
+  name per line.
+- `screen` is an alias of `screenshot`; `snap` without an action points to
+  `screenshot`; `--field`, `--json`, and `--human` after the subcommand get an
+  error that shows where they go.
+
 ## 0.17.0
 
 Feedback round from an agent that drove elate through a 55-run scenario
