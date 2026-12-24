@@ -1619,10 +1619,17 @@ def test_gui_crash_detected_and_restartable(elate_home: str) -> None:
         # pid_alive must see through the zombie child of this test process.
         assert not sess.is_alive()
         # ... and the exited child is actually reaped (no zombie lingering
-        # until a gc-driven subprocess._active sweep happens to run).
+        # until a gc-driven subprocess._active sweep happens to run). On
+        # Linux it is a zombie that cannot be reaped yet until all of its
+        # threads have ended.
         import subprocess
-        state = subprocess.run(["ps", "-o", "state=", "-p", str(sess.emacs_pid)],
-                               capture_output=True, text=True).stdout.strip()
+        deadline = time.monotonic() + 5.0
+        while (state := subprocess.run(
+                ["ps", "-o", "state=", "-p", str(sess.emacs_pid)],
+                capture_output=True, text=True).stdout.strip()
+               ) and time.monotonic() < deadline:
+            time.sleep(0.1)
+            assert not sess.is_alive()
         assert not state, f"expected the child reaped, ps says {state!r}"
         listed = {e["name"]: e for e in S.list_sessions()}
         assert listed[name]["status"] == "dead"

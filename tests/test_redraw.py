@@ -283,8 +283,10 @@ def test_cpu_counts_timers_and_child_processes(
 
 def test_cpu_counts_children_that_end_meanwhile(tty: S.Session) -> None:
     spin = "i=0; while [ $i -lt 40000 ]; do i=$((i+1)); done"
-    evaluate(tty, "(progn (setq brief (run-at-time 0 0.2 (lambda ()"
-                  f" (call-process \"sh\" nil nil nil \"-c\" \"{spin}\")))) t)")
+    # The pause after each run keeps Emacs responsive on a slow machine.
+    evaluate(tty, "(progn (defun brief ()"
+                  f" (call-process \"sh\" nil nil nil \"-c\" \"{spin}\")"
+                  " (setq brief (run-at-time 0.1 nil #'brief))) (brief) t)")
     try:
         got = json.loads(anyio.run(mcp_server.elate_cpu, "rdtty", 1.0))
     finally:

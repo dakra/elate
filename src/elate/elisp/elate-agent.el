@@ -902,8 +902,11 @@ masquerade as a busy/blocked Emacs.  Truncated results carry
 (defun elate--rpc-eval-at (time &rest args)
   "Call `elate--rpc-eval' with ARGS at TIME, a `float-time'.
 The reply also has :started, the time at which that happened."
-  ;; On macOS `sleep-for' can take 30 ms longer than asked.
-  (sleep-for (max 0 (- time (float-time) 0.05)))
+  ;; Timers run until shortly before TIME.  Not with `sleep-for': macOS can
+  ;; wake an idle Emacs in the background 100 ms late.  Nor with
+  ;; `accept-process-output': it does not return while output keeps coming.
+  (while (< (float-time) (- time 0.05))
+    (input-pending-p t))
   (while (< (float-time) time))
   (let ((started (float-time)))
     (append (apply #'elate--rpc-eval args) (list :started started))))

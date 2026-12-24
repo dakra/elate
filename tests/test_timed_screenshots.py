@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import functools
 import json
+import os
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -44,12 +46,15 @@ def sess() -> Iterator[S.Session]:
         sess = S.start_session("timed", ui="gui", cols=60, rows=20,
                                background=MAC)
         if CAN_CAPTURE:
-            # macOS can take seconds to show the first changes of a window.
-            sess.semantic().eval_form("(set-face-background 'default \"#f00\")")
+            # macOS can take seconds to show the first changes of a window,
+            # and the second one can be late although the first one shows.
             deadline = time.time() + 20
-            while color(image.gui_screenshot(sess, Path(root, "first.png"))
-                        ["path"]) != "red" and time.time() < deadline:
-                time.sleep(0.2)
+            for want in ("blue", "red"):
+                sess.semantic().eval_form(
+                    f"(set-face-background 'default \"{want}\")")
+                while color(image.gui_screenshot(sess, Path(root, "first.png"))
+                            ["path"]) != want and time.time() < deadline:
+                    time.sleep(0.2)
         yield sess
         S.stop_session("timed")
     shutil.rmtree(root, ignore_errors=True)
@@ -60,6 +65,12 @@ def run(capsys: pytest.CaptureFixture[str], *args: str,
     code = cli.main(["--json", "-s", "timed", "screenshot", *args])
     out = capsys.readouterr()
     return code, json.loads(out.out or "null") or {"stderr": out.err}
+
+
+def lateness(sess: S.Session, ahead: float) -> float:
+    """How late a form begins that is to begin AHEAD seconds from now."""
+    at = time.time() + ahead
+    return sess.semantic().eval_form("7", at=at)["started"] - at
 
 
 def color(path: str) -> str:
@@ -198,6 +209,35 @@ def test_a_late_start_is_an_error(
                     "--after", "1")
     assert code == 1 and "1000 ms late" in out["error"]
     assert out["pictures"][0]["taken_ms"] < -500
+
+
+@pytest.mark.skipif(not MAC, reason="macOS's taskpolicy")
+def test_a_background_emacs_begins_the_form_in_time(sess: S.Session) -> None:
+    pid = str(sess.emacs_pid)
+    late: list[float] = []
+
+    def median() -> float:
+        for _ in range(3):
+            late.append(lateness(sess, 0.4))
+        return sorted(late[-3:])[1]
+    subprocess.run(["taskpolicy", "-b", "-p", pid], check=True)
+    try:
+        # A busy machine delays a background process as well.
+        assert any(0 <= median() < 0.01 for _ in range(4)), late
+    finally:
+        subprocess.run(["taskpolicy", "-B", "-p", pid], check=True)
+
+
+def test_constant_process_output_does_not_delay_the_form(
+        sess: S.Session) -> None:
+    pid = sess.semantic().eval_form("""(process-id (make-process
+      :name "elate-yes" :command '("yes") :noquery t :filter (lambda (&rest _)
+        (let ((end (+ (float-time) 0.002))) (while (< (float-time) end))))))
+      """)["value"]
+    try:
+        assert 0 <= lateness(sess, 1.0) < 0.2
+    finally:
+        os.kill(int(pid), signal.SIGKILL)
 
 
 @needs_capture

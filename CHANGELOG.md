@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **`screenshot --at --after` begins the form on time in an idle Emacs.**
+  macOS can wake an idle background app about 100 ms late, which elate
+  reported as "Emacs was busy". The same holds for the MCP tool
+  `elate_screenshot`.
+
 ## 0.18.0
 
 Feedback round from agents that used elate every day on an Emacs build, a
