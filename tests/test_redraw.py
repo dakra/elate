@@ -178,6 +178,24 @@ def test_redraw_check_on_a_real_frame(
     assert cli.main(["--json", "-s", frame.name, "redraw-check"]) == 0
 
 
+@pytest.mark.skipif(sys.platform != "darwin", reason="needs a title bar")
+def test_redraw_check_ignores_the_title_bar(
+        frame: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    if frame.method != "screenshot":
+        pytest.skip("gpu-capture-frame leaves the title bar out")
+    real, shades = screenshot.capture_gui, iter(range(0, 250, 20))
+
+    def capture(sess: S.Session, path: Path, *args: Any) -> None:
+        real(sess, path, *args)
+        with Image.open(path) as img:
+            img.load()
+        img.paste((next(shades),) * 3 + (255,), (40, 10, 200, 20))
+        img.save(path)
+    monkeypatch.setattr(screenshot, "capture_gui", capture)
+    got = redraw.check(frame.sess)
+    assert not got["stale"] and not got["late"], got
+
+
 def test_redraw_check_refuses_a_frame_emacs_does_not_draw(frame: Any) -> None:
     evaluate(frame.sess, "(progn (make-frame-invisible nil t) t)")
     try:

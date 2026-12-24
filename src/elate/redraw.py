@@ -60,12 +60,8 @@ def _capture_in_emacs(sess: "Session", out: Path) -> dict[str, Any] | None:
     data = sess.semantic().rpc("redraw", *map(str, paths), timeout=60.0)
     if not data.get("captured"):
         return None
-    frame = image.frame_geometry(sess)
-    native = frame["native-edges"]
     result = _compare(paths, data["starts"], out)
-    _to_frame_pixels(result, 0, 0,
-                     screenshot.png_dimensions(paths[0])[0]
-                     / (native[2] - native[0]))
+    _to_frame_pixels(result, image.frame_geometry(sess), paths[0])
     return {**result, "method": "gpu-capture-frame",
             "failed": result["stale"] or result["late"]}
 
@@ -81,6 +77,10 @@ def _capture_screen(sess: "Session", out: Path) -> dict[str, Any]:
         pictures.append(out / f"{name}.png")
         starts.append(data["starts"])
         screenshot.capture_gui(sess, pictures[-1], size)
+        # Without the title bar: Emacs does not draw it, and it changes
+        # with the focus.
+        image._crop(pictures[-1], pictures[-1], frame, None, None, False,
+                    False)
 
     def moving() -> bool:
         return _difference(*pictures[-2:]) is not None
@@ -105,10 +105,7 @@ def _capture_screen(sess: "Session", out: Path) -> dict[str, Any]:
     finally:
         if blinking:
             sess.semantic().rpc("blink-cursor", True)
-    edges, scale = image._reference(
-        frame, screenshot.png_dimensions(pictures[0]))
-    native = frame["native-edges"]
-    _to_frame_pixels(result, edges[0] - native[0], edges[1] - native[1], scale)
+    _to_frame_pixels(result, frame, pictures[0])
     return {**result, "method": "screenshot", "failed": result["stale"]}
 
 
@@ -145,14 +142,16 @@ def _compare(pictures: list[Path], starts: list[Any], out: Path,
     return result
 
 
-def _to_frame_pixels(result: dict[str, Any], left: int, top: int,
-                     scale: float) -> None:
-    """Turn RESULT's box from device pixels into a frame-pixel x/y/w/h."""
+def _to_frame_pixels(result: dict[str, Any], frame: dict[str, Any],
+                     picture: Path) -> None:
+    """Turn RESULT's box from pixels of PICTURE, which shows FRAME's native
+    area, into a frame-pixel x/y/w/h."""
     if "box" in result:
+        left, _, right, _ = frame["native-edges"]
+        scale = screenshot.png_dimensions(picture)[0] / (right - left)
         x0, y0 = (math.floor(v / scale) for v in result["box"][:2])
         x1, y1 = (math.ceil(v / scale) for v in result["box"][2:])
-        result["box"] = {"x": x0 + left, "y": y0 + top,
-                         "w": x1 - x0, "h": y1 - y0}
+        result["box"] = {"x": x0, "y": y0, "w": x1 - x0, "h": y1 - y0}
 
 
 def describe(result: dict[str, Any]) -> str:
