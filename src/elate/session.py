@@ -3027,10 +3027,10 @@ def dnd_drop(
 # through the same unread-command-events queue the mouse and type channels
 # use, so they drain through the real command loop (and, for focus,
 # special-event-map) in order. Two empirical constraints shape it:
-#   * A focus event only fires when it is at the HEAD of the queue for a
-#     command-loop turn; queued behind a non-special event it is silently
-#     dropped. So a mixed sequence is split into per-turn batches (each
-#     focus event leading its batch) and we drain between batches.
+#   * A focus event only fires at the HEAD of the queue and if Emacs is
+#     waiting for input; otherwise it counts as an undefined key. So a mixed
+#     sequence is split into per-turn batches (each focus event leading its
+#     batch) and we wait for that before each.
 #   * focus has no synchronous (execute-kbd-macro) delivery -- it rings the
 #     bell -- so delivery is always via unread-command-events + a drain.
 
@@ -3112,6 +3112,23 @@ def _split_event_batches(specs: list[dict[str, Any]]) -> list[list[dict[str, Any
     return batches
 
 
+def _wait_reading_input(sess: Session, timeout: float) -> None:
+    """Wait until Emacs waits for input: at top level, at a prompt, or in a
+    command that reads a key without a time limit. While a command runs,
+    Emacs takes a focus event for an undefined key."""
+    deadline = time.monotonic() + timeout
+
+    def probe() -> dict[str, Any] | None:
+        # The whole budget: a probe that gives up early leaves a message in
+        # the echo area.
+        data = sess.semantic().rpc(
+            "idle", timeout=max(0.5, deadline - time.monotonic()))
+        reading = not data.get("unread") and data.get("idle") is not None
+        return data if reading else None
+
+    _wait_loop(sess, timeout, "Emacs to finish the running command", probe)
+
+
 def send_events(
     sess: Session,
     tokens: Sequence[str],
@@ -3131,8 +3148,9 @@ def send_events(
     (frame-focus-state) report the injected state.
 
     Works for TTY and GUI sessions. The sequence is split into per-turn
-    batches around focus events and drained between them, so any ordering
-    is faithful -- including a mouse-down dispatched before a focus-in.
+    batches around focus events, and each focus event waits (up to TIMEOUT)
+    until Emacs has finished what runs before it, so any ordering is
+    faithful -- including a mouse-down dispatched before a focus-in.
     """
     specs = [parse_event_token(t) for t in tokens]
     if not specs:
@@ -3140,17 +3158,16 @@ def send_events(
     batches = _split_event_batches(specs)
     queued = 0
     data: dict[str, Any] = {}
-    for i, batch in enumerate(batches):
-        if i:  # the previous batch must fire before the next focus can lead
-            _wait_type_drained(sess, timeout)
+    for batch in batches:
+        if batch[0]["type"] == "focus":
+            _wait_reading_input(sess, timeout)
         payload = {"events": batch, "buffer": buffer, "frame": frame,
                    "set_focus_state": set_focus_state}
         b64 = base64.b64encode(
             json.dumps(payload).encode("utf-8")).decode("ascii")
         data = sess.semantic().rpc("send-events", b64, timeout=timeout)
         queued += int(data.get("queued") or 0)
-    # Settle so the whole sequence has fired and the queue is empty for any
-    # following call (a focus event leading that call must land at the head).
+    # Settle so Emacs has read the whole sequence when this returns.
     _wait_type_drained(sess, timeout)
     return {**data, "queued": queued, "specs": len(specs),
             "batches": len(batches)}

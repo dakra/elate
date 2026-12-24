@@ -1828,14 +1828,31 @@ query so callers get confirmation in one round trip."
 ;; Two hard constraints, established empirically, shape this:
 ;;   * A bare symbol (focus-in) is NOT dispatched; the second element must
 ;;     be a live frame or `handle-focus-in' skips its body.
-;;   * Only the special event at the HEAD of `unread-command-events' fires
-;;     per command-loop turn; a focus event queued behind a non-special
-;;     event is silently dropped.  The Python side therefore splits a mixed
-;;     sequence into per-turn batches (each focus event leading its batch)
-;;     and drains between them -- one `send-events' RPC delivers one batch.
+;;   * Only the special event at the HEAD of `unread-command-events' fires,
+;;     and only if Emacs is waiting for input when it is queued; behind
+;;     another event, or while a command runs, it counts as an undefined
+;;     key.  The Python side therefore splits a mixed sequence into per-turn
+;;     batches (each focus event leading its batch) and waits for that
+;;     before each -- one `send-events' RPC delivers one batch.
 ;;   * `execute-kbd-macro' rings the bell on a focus event (it routes through
 ;;     normal key lookup, where focus-in is unbound), so there is no
 ;;     synchronous "macro" delivery for focus: events delivery only.
+;;
+;; Emacs lets its idle clock run on through focus events (they are in
+;; `while-no-input-ignore-events'), and an event queued right behind one does
+;; not stop it either: `current-idle-time' would call Emacs idle while that
+;; event's command runs.  A focus event with others behind it is therefore
+;; queued as (elate-focus EVENT), which stops the clock.
+
+(defun elate--handle-focus (event)
+  "Handle the focus event wrapped in EVENT, (elate-focus (focus-in FRAME))."
+  (interactive "e")
+  (setq last-input-event (cadr event))
+  (command-execute (lookup-key special-event-map
+                               (vector (car last-input-event)))
+                   nil (vector last-input-event) t))
+
+(define-key special-event-map [elate-focus] #'elate--handle-focus)
 
 (defun elate--resolve-frame (name)
   "The frame named NAME (its `name' frame parameter), or the selected frame.
@@ -1924,6 +1941,9 @@ installs the (non-native) `frame-focus-state' shim."
                                 specs))))
     (when (alist-get 'set_focus_state payload)
       (elate--ensure-focus-state-shim))
+    (when (and (cdr events)
+               (memq (car-safe (car events)) '(focus-in focus-out)))
+      (setcar events (list 'elate-focus (car events))))
     (setq unread-command-events
           (nconc unread-command-events (copy-sequence events)))
     (list :queued (length events)

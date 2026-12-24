@@ -1106,6 +1106,51 @@ def test_send_events_focus_then_click_ordering(sess: S.Session) -> None:
     assert f and d and c and f < d < c
 
 
+@pytest.mark.parametrize("direction", ["in", "out"])
+def test_wait_idle_after_focus_and_a_slow_command(sess: S.Session,
+                                                  direction: str) -> None:
+    # Emacs's idle clock runs on through a focus event; the command that
+    # follows in the same turn must stop it all the same.
+    sess.semantic().eval_form(
+        "(progn (setq el-slow nil el-events nil)"
+        " (setq after-focus-change-function"
+        "       (lambda () (push (car last-input-event) el-events)))"
+        " (global-set-key [f9] (lambda () (interactive)"
+        "   (sleep-for 1.5) (setq el-slow t))) t)")
+    time.sleep(0.3)  # idle for longer than wait_idle asks for
+    data = S.send_events(sess, [f"focus-{direction}", "key:<f9>"])
+    assert data["batches"] == 1
+    S.wait_idle(sess, timeout=8.0)
+    assert sess.semantic().eval_form(
+        "(list el-slow el-events (frame-parameter nil 'last-focus-update))"
+    )["value"] == f"(t (focus-{direction}) {'t' if direction == 'in' else 'nil'})"
+
+
+def test_a_focus_event_waits_for_a_running_command(sess: S.Session) -> None:
+    # Emacs takes it for an undefined key while a command is running.
+    sem = sess.semantic()
+    sem.eval_form(
+        "(progn (setq el-log nil after-focus-change-function"
+        "             (lambda () (push (car last-input-event) el-log)))"
+        " (global-set-key [f9] (lambda () (interactive)"
+        "   (sleep-for 1) (push 'slow el-log)))"
+        " (global-set-key [f8] (lambda () (interactive)"
+        "   (push (read-char \"key?\") el-log))) t)")
+    S.send_events(sess, ["key:<f9>", "focus-out"])
+    assert sem.eval_form("(reverse el-log)")["value"] == "(slow focus-out)"
+    sem.rpc("keys", "<f9>", "events")
+    S.focus_event(sess, "in")
+    assert sem.eval_form(
+        "(reverse el-log)")["value"] == "(slow focus-out slow focus-in)"
+    # A command that waits for a key gets the event right away.
+    sem.eval_form("(setq el-log nil)")
+    S.send_events(sess, ["key:<f8>", "focus-out"], timeout=5.0)
+    assert sem.eval_form("el-log")["value"] == "(focus-out)"
+    S.send_events(sess, ["key:x"])
+    S.wait_idle(sess, timeout=5.0)
+    assert sem.eval_form("el-log")["value"] == "(120 focus-out)"
+
+
 def test_send_events_reverse_focus_last(sess: S.Session) -> None:
     sess.semantic().eval_form(EVT_SETUP)
     data = S.send_events(sess, ["down-mouse-1@1,0", "mouse-1@1,0", "focus-in"],

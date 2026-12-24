@@ -11,6 +11,17 @@
   cannot unblock, turns it on, and Emacs leaves it on: every later `C-g` at a
   prompt would open the debugger. The same holds for the MCP tools
   `elate_interrupt` and `elate_debug`.
+- **`wait idle` waits for commands that `send-events` runs right after a focus
+  event**, as in `send-events focus-in mouse-1`. Emacs's idle clock runs on
+  through a focus event, so `wait idle` returned while the command was still
+  running, and idle timers did not start over after it. The same holds for
+  `elate_send_events` and `elate_wait`, and for scenario steps.
+- **`focus in|out` and focus events in `send-events` wait for a running
+  command.** Emacs takes a focus event that arrives while a command runs for
+  an undefined key, so it was lost, as in `send-events key:<f9> focus-in` with
+  a slow command on `<f9>`. If the command takes longer than `--timeout`, the
+  call fails. The same holds for `elate_focus` and `elate_send_events`, and
+  for scenario steps.
 
 ## 0.18.0
 

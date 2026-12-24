@@ -931,9 +931,9 @@ def elate_focus(
     after-focus-change-function and setting the last-focus-update frame
     parameter -- by queueing the (focus-in FRAME) / (focus-out FRAME) event
     on unread-command-events and draining it. Works for TTY and GUI
-    sessions. For an event ordered against clicks/keys, use
-    elate_send_events. After it returns the event has fired; observe with
-    elate_state.
+    sessions. Waits up to TIMEOUT for a running command to finish first.
+    For an event ordered against clicks/keys, use elate_send_events. After
+    it returns the event has fired; observe with elate_state.
     """
     sess = None
     try:
