@@ -805,8 +805,18 @@ def test_mouse_click_while_minibuffer_prompt_open(mouse_sess: S.Session) -> None
     mouse_sess.semantic().eval_form(
         "(select-window (active-minibuffer-window))")
     mouse_sess.semantic().rpc("keys", "C-g", "events")
-    S.wait_idle(mouse_sess, timeout=8.0)
-    assert mouse_sess.semantic().rpc("state")["minibuffer-depth"] == 0
+    idle = S.wait_idle(mouse_sess, timeout=8.0)
+    state = mouse_sess.semantic().rpc("state")
+    if state["minibuffer-depth"] != 0:
+        # Too early, or did C-g run something else (recent-keys names it)?
+        time.sleep(1.0)
+        later = mouse_sess.semantic().eval_form(
+            "(list (minibuffer-depth) (selected-window) (current-message)"
+            " unread-command-events quit-flag"
+            " (default-toplevel-value 'debug-on-quit)"
+            " (last (append (recent-keys t) nil) 16))")["value"]
+        pytest.fail(f"the prompt is still open\nidle: {idle}\n"
+                    f"state: {state}\na second later: {later}")
 
 
 def test_mouse_click_help_button(mouse_sess: S.Session) -> None:

@@ -6,6 +6,11 @@
   macOS can wake an idle background app about 100 ms late, which elate
   reported as "Emacs was busy". The same holds for the MCP tool
   `elate_screenshot`.
+- **`interrupt` and `debug abort` restore `debug-on-quit`.** SIGUSR2, which
+  `interrupt` sends to GUI sessions and to terminal sessions that `C-g`
+  cannot unblock, turns it on, and Emacs leaves it on: every later `C-g` at a
+  prompt would open the debugger. The same holds for the MCP tools
+  `elate_interrupt` and `elate_debug`.
 
 ## 0.18.0
 

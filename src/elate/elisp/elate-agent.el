@@ -346,9 +346,22 @@ reset only the first error per input-event window would be captured."
   (when (boundp 'internal-when-entered-debugger)
     (setq internal-when-entered-debugger -1)))
 
+(defvar elate--debug-on-quit nil
+  "The session's own value of `debug-on-quit'.
+SIGUSR2 (`elate interrupt') turns the variable on for good, and with it
+on, C-g at a prompt opens the debugger.  \"debug abort\" restores this
+value.  `elate-rpc' records it at recursion depth 0, but never for
+\"ping\" and \"debug\", which `elate interrupt' sends after the signal,
+and at any depth for \"emacs-info\", which only `elate start' sends.")
+
 (defun elate-rpc (fn &rest args)
   "Dispatch RPC call FN (a string) with ARGS; return base64 JSON.
 Errors are reported as {ok: false, error, backtrace}."
+  (when (or (equal fn "emacs-info")
+            (and (zerop (recursion-depth))
+                 (not (member fn '("ping" "debug")))))
+    ;; `elate--call-sans-debugger' binds the variable around every RPC.
+    (setq elate--debug-on-quit (default-toplevel-value 'debug-on-quit)))
   (elate--encode
    (let ((bt nil))
      (letrec ((capture
@@ -1959,7 +1972,9 @@ goes out.  Exiting the debugger this way also restores the window
 configuration it saved on entry.  At recursion depth 0 nothing is
 scheduled (:scheduled :false) -- there is nothing to unwind, and a stray
 throw would clobber unrelated state (kbd macro, prefix arg, staged
-minibuffer).  Poll `state' afterwards to confirm the depth reached 0."
+minibuffer).  Poll `state' afterwards to confirm the depth reached 0.
+\"abort\" also sets `debug-on-quit' to `elate--debug-on-quit', at any
+depth."
   (pcase (or action "show")
     ("show"
      (let ((bt (get-buffer "*Backtrace*")))
@@ -1973,6 +1988,7 @@ minibuffer).  Poll `state' afterwards to confirm the depth reached 0."
                             elate--max-value-len))
                        :null)))))
     ("abort"
+     (set-default-toplevel-value 'debug-on-quit elate--debug-on-quit)
      ;; At depth 0 there is nothing to unwind, and a stray top-level throw
      ;; is not free: it would abort an in-progress kbd macro, drop a
      ;; prefix arg, or close a deliberately staged minibuffer prompt.

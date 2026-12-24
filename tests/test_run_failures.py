@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import json
 import shutil
+import signal
 import tempfile
 import time
 import xml.etree.ElementTree as ET
@@ -18,6 +19,7 @@ import pytest
 
 from elate import cli, diagnostics
 from elate import compose
+from elate import gui
 from elate import mcp_server
 from elate import script as SC
 from elate import session as S
@@ -297,6 +299,61 @@ def test_interrupt_reports_whether_emacs_answers(elate_home: Path) -> None:
     out = S.interrupt_session("poke")
     assert out["delivered"] == "raw-C-g + SIGUSR2"
     assert out["recovered"] is True and out["depth_after"] == 0
+
+
+@pytest.mark.parametrize("own", ["nil", "t"])
+def test_interrupt_leaves_debug_on_quit_alone(elate_home: Path,
+                                              own: str) -> None:
+    # SIGUSR2 turns it on; C-g at a prompt then opens the debugger.
+    sess = S.start_session("poke", config="bare", cols=80, rows=24)
+    sem = sess.semantic()
+    value = "(default-toplevel-value 'debug-on-quit)"
+    sem.eval_form(f"(set-default-toplevel-value 'debug-on-quit {own})")
+    assert sem.eval_form(value)["value"] == own
+    # A GUI session gets the signal even if Emacs is not stuck; the first one
+    # does not open the debugger then.
+    assert gui.signal_pid(sess.emacs_pid, signal.SIGUSR2, comm_hint="emacs")
+    assert S._recover_from_usr2(sess) == {"recovered": True, "depth_after": 0}
+    assert sem.eval_form(value)["value"] == own
+    for _ in range(2):
+        sem.eval_form(LOOP)
+        time.sleep(0.3)
+        out = S.interrupt_session("poke")
+        assert out["delivered"] == "raw-C-g + SIGUSR2"
+        assert out["recovered"] is True
+        assert sem.eval_form(value)["value"] == own
+    sem.rpc("keys", "M-x", "events")
+    S.wait_prompt(sess, timeout=5)
+    sem.rpc("keys", "C-g", "events")
+    S.wait_until(sess, "(/= (recursion-depth) 1)", timeout=5)
+    assert sem.rpc("idle")["in-debugger"] is (own == "t")
+
+
+def test_debug_abort_after_the_signal_alone(elate_home: Path) -> None:
+    # What `interrupt --signal usr2` does to a GUI session.
+    sess = S.start_session("poke", config="bare", cols=80, rows=24)
+    sem = sess.semantic()
+    sem.eval_form(LOOP)
+    time.sleep(0.3)
+    assert gui.signal_pid(sess.emacs_pid, signal.SIGUSR2, comm_hint="emacs")
+    S.wait_until(sess, "(> (recursion-depth) 0)", timeout=5)
+    assert S.debug_session(sess, "show")["in-debugger"] is True
+    assert S.debug_session(sess, "abort")["depth-after"] == 0
+    assert sem.eval_form(
+        "(default-toplevel-value 'debug-on-quit)")["value"] == "nil"
+
+
+def test_debug_abort_after_a_startup_error(elate_home: Path) -> None:
+    # The session never was at the top level before the abort.
+    sess = S.start_session(
+        "poke", config="bare", cols=80, rows=24,
+        evals=["(setq debug-on-quit t debug-on-error t)",
+               "(run-at-time 0 nil (lambda () (car 1)))"])
+    sem = sess.semantic()
+    S.wait_until(sess, "(> (recursion-depth) 0)", timeout=5)
+    assert S.debug_session(sess, "abort")["depth-after"] == 0
+    assert sem.eval_form(
+        "(default-toplevel-value 'debug-on-quit)")["value"] == "t"
 
 
 def test_interrupt_after_a_raw_quit(elate_home: Path) -> None:
