@@ -1,6 +1,11 @@
 # Changelog
 
-## Unreleased
+## 0.18.0
+
+Feedback round from agents that used elate every day on an Emacs build, a
+terminal emulator and other packages: starts and scenario runs that hung or
+failed without saying why, display bugs that needed hand-written checks, and
+too many calls to act and then look.
 
 Fixes from testing a macOS (NS) Emacs build with GUI sessions.
 
@@ -67,6 +72,7 @@ The clipboard and short effects, from more GUI tests on macOS.
   pictures at these times after Emacs begins to evaluate the form, for
   effects too short for a single screenshot. Each picture says when it was
   really taken, which on macOS can be late if they are close together.
+- A `screencapture` that hangs is reported as an error, not a traceback.
 
 Scenario runs that fail faster and say why, from about 1,250 calls of agents
 working on other packages.
