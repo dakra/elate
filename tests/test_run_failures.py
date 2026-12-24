@@ -273,7 +273,8 @@ def test_missing_emacsclient_ends_the_run_at_once(
     if not client.exists():
         pytest.skip("emacsclient is not next to emacs")
     (tmp_path / "emacs").symlink_to(emacs)
-    shutil.copy(client, tmp_path / "emacsclient")
+    # Not a copy: some builds find their libraries relative to the binary.
+    (tmp_path / "emacsclient").symlink_to(client)
     t0 = time.monotonic()
     out = run([{"eval": f'(delete-file "{tmp_path}/emacsclient")'},
                {"wait": "until", "pred": "t", "timeout": 60},

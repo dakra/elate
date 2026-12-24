@@ -186,9 +186,13 @@ jobs:
 
   # ------------------------------------------------------------------- macOS
   test-macos:
-    name: "macOS (full suite)"
+    name: "macOS (full suite, part ${{ matrix.part }}/3)"
     runs-on: macos-latest
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [1, 2, 3]
     env:
       # macOS has no C.UTF-8; en_US.UTF-8 covers the raw-channel unicode
       # tests (tmux inherits the caller's locale).
@@ -236,8 +240,13 @@ jobs:
       # into honest skips instead of failures. Screen-Recording-gated
       # tests (PNG screenshots, GUI snap) skip on runners without the
       # permission — by design, the denial path is itself under test.
-      - name: Run full test suite
-        run: uv run --no-sync pytest -q
+      # Each part runs every third test file, so new files are included.
+      # Tests within a file can depend on each other.
+      - name: Run a third of the test suite
+        run: |
+          files=$(LC_ALL=C ls tests/test_*.py | awk 'NR % 3 == ${{ matrix.part }} % 3')
+          echo "$files"
+          uv run --no-sync pytest -q $files
 
   # ------------------------------------------------------------- Skill docs
   # skills/elate/REFERENCE.md is generated from the argparse tree
