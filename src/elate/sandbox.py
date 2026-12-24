@@ -82,6 +82,11 @@ def _frame_geometry_forms(cols: int, rows: int,
     return forms
 
 
+# The clipboard is not part of the sandbox: without this, a kill in a GUI
+# session replaces what the user copied, and a yank inserts it.
+_NO_CLIPBOARD_FORM = "(setq select-enable-clipboard nil)"
+
+
 # After a crash of an app with the same bundle id, macOS asks at launch
 # whether to reopen its windows, and Emacs waits in that dialog before it
 # reads any Lisp. The argument (a Cocoa user default) suppresses the
@@ -325,7 +330,8 @@ def build_sandbox(
             # Command-line --eval runs before frame-notice-user-settings
             # applies the user frame settings, so the alists set here
             # shape the initial frame exactly like an init file would.
-            for form in _frame_geometry_forms(cols, rows, frame_title):
+            for form in [*_frame_geometry_forms(cols, rows, frame_title),
+                         _NO_CLIPBOARD_FORM]:
                 args += ["--eval", form]
         for form in _load_forms(loads):
             args += ["--eval", f"(elate-guard {form})"]
@@ -345,7 +351,8 @@ def build_sandbox(
         set_session_dir,
     ]
     if ui == "gui":
-        lines += _frame_geometry_forms(cols, rows, frame_title)
+        lines += [*_frame_geometry_forms(cols, rows, frame_title),
+                  _NO_CLIPBOARD_FORM]
     if config in ("minimal", "clean-install"):
         lines.append(_MINIMAL_DEFAULTS)
     # Agent first, so the semantic channel is up even if user code errors.

@@ -1156,6 +1156,15 @@ def build_parser() -> argparse.ArgumentParser:
                     help="gui only: scale the PNG to points (logical pixels) "
                          "instead of device pixels -- on a Retina display "
                          "the capture is 2x; needs elate[image]")
+    sp.add_argument("--at", metavar="MS,MS,...",
+                    help="gui only: take one picture at each of these times, "
+                         "in ms after the start (up to 20, at most 60000), "
+                         "into FILE-<ms>ms.png; \"taken_ms\" in the result "
+                         "is about when each was really taken")
+    sp.add_argument("--after", metavar="FORM",
+                    help="with --at: the start is when Emacs begins to "
+                         "evaluate this form (default: now), whose time limit "
+                         "is 10 s after the last picture")
 
     sp = sub.add_parser(
         "menu",
@@ -2850,6 +2859,19 @@ def cmd_describe(args: argparse.Namespace) -> Result:
     return data, "\n".join(lines), 0
 
 
+def _human_series(result: dict[str, Any]) -> str:
+    lines = [f"no picture at {p['at_ms']} ms: {p['error']}" if "error" in p
+             else f"{p['path']} (taken at {p['taken_ms']} ms)"
+             for p in result["pictures"]]
+    if result.get("value") is not None:
+        lines.append(f"value: {result['value']}")
+    if result.get("messages"):
+        lines.append(f"messages:\n{result['messages'].rstrip()}")
+    if result.get("error"):
+        lines.append(f"error: {result['error']}")
+    return "\n".join(lines)
+
+
 def cmd_screenshot(args: argparse.Namespace) -> Result:
     # Deliberately no require_alive for tty: a crashed Emacs leaves its
     # dead pane behind (remain-on-exit=failed) precisely so it can be
@@ -2866,13 +2888,20 @@ def cmd_screenshot(args: argparse.Namespace) -> Result:
             raise ElateError("--ansi applies to TTY text screenshots only")
         sess.require_alive()
         # Microseconds included so two shots within a second never overwrite.
-        out = args.output or (
-            f"elate-{sess.name}-{datetime.now():%Y%m%d-%H%M%S-%f}.png")
-        result = image.gui_screenshot(
-            sess, Path(out).expanduser().resolve(),
-            region=image.parse_region(args.region) if args.region else None,
-            window=args.window is not None, buffer=args.window or None,
-            points=args.points)
+        out = Path(args.output or (
+            f"elate-{sess.name}-{datetime.now():%Y%m%d-%H%M%S-%f}.png"
+        )).expanduser().resolve()
+        crop: dict[str, Any] = {
+            "region": image.parse_region(args.region) if args.region else None,
+            "window": args.window is not None, "buffer": args.window or None,
+            "points": args.points}
+        if args.at is not None:
+            result = image.gui_series(sess, out, image.parse_times(args.at),
+                                      after=args.after, **crop)
+            return result, _human_series(result), 0 if result["ok"] else 1
+        if args.after is not None:
+            raise UsageError("--after needs --at MS,MS,...")
+        result = image.gui_screenshot(sess, out, **crop)
         sess.log("screenshot", output=result["path"],
                  width=result["width"], height=result["height"])
         human = (f"screenshot written to {result['path']} "
@@ -2880,9 +2909,10 @@ def cmd_screenshot(args: argparse.Namespace) -> Result:
                  + (f", {result['units']}" if result.get("units") else "")
                  + ")")
         return result, human, 0
-    if args.region or args.window is not None or args.points:
-        raise ElateError("--region/--window/--points apply to GUI "
-                         "screenshots only")
+    if (args.region or args.window is not None or args.points
+            or args.at is not None or args.after is not None):
+        raise ElateError("--region/--window/--points/--at/--after apply to "
+                         "GUI screenshots only")
     if sess.raw().pane_info() is None:
         raise ElateError(
             f"session {sess.name!r} has no tmux pane left to capture "

@@ -484,6 +484,8 @@ capture the screen: text for tty sessions, PNG for gui sessions
 - `--region X,Y,W,H` -- gui only: crop to this rectangle in frame pixels (logical pixels from the frame's top-left, the space window-pixel-edges uses); needs elate[image]
 - `--window BUFFER` -- gui only: crop to the body of the window showing BUFFER (default: the selected window); needs elate[image]
 - `--points` -- gui only: scale the PNG to points (logical pixels) instead of device pixels -- on a Retina display the capture is 2x; needs elate[image]
+- `--at MS,MS,...` -- gui only: take one picture at each of these times, in ms after the start (up to 20, at most 60000), into FILE-<ms>ms.png; "taken_ms" in the result is about when each was really taken
+- `--after FORM` -- with --at: the start is when Emacs begins to evaluate this form (default: now), whose time limit is 10 s after the last picture
 
 ## elate screen
 
@@ -492,6 +494,8 @@ capture the screen: text for tty sessions, PNG for gui sessions
 - `--region X,Y,W,H` -- gui only: crop to this rectangle in frame pixels (logical pixels from the frame's top-left, the space window-pixel-edges uses); needs elate[image]
 - `--window BUFFER` -- gui only: crop to the body of the window showing BUFFER (default: the selected window); needs elate[image]
 - `--points` -- gui only: scale the PNG to points (logical pixels) instead of device pixels -- on a Retina display the capture is 2x; needs elate[image]
+- `--at MS,MS,...` -- gui only: take one picture at each of these times, in ms after the start (up to 20, at most 60000), into FILE-<ms>ms.png; "taken_ms" in the result is about when each was really taken
+- `--after FORM` -- with --at: the start is when Emacs begins to evaluate this form (default: now), whose time limit is 10 s after the last picture
 
 ## elate menu
 

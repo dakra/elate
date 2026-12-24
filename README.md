@@ -386,6 +386,8 @@ elate start --name win --ui gui --size 100x35 --load ./my-pkg.el
 # PNG screenshot of the Emacs window (default file: ./elate-win-<time>.png)
 elate -s win screenshot -o shot.png
 elate --json -s win screenshot          # returns path + pixel dimensions
+# An effect too short for that: pictures at these ms after the form starts
+elate -s win screenshot -o fade.png --at 0,50,150,300 --after '(my-pkg-flash)'
 
 # Mouse — semantic, works for BOTH tty and gui sessions, no OS permissions:
 # a real posn is built inside Emacs and a complete click/drag/wheel event
@@ -1216,7 +1218,7 @@ responses embed a compact state snapshot so the model sees why):
 | `elate_bench` | `benchmark-run-compiled` wrapper: elapsed/mean, GC runs + GC time, `memory-use-counts` allocation deltas; interpreted fallback when the form won't compile |
 | `elate_state` | one-call scene snapshot: window layout tree with visible text and mode lines, buffer/modes/point/region, minibuffer prompt + input + completion candidates, echo area, visible popup kinds, *Messages* tail |
 | `elate_lines` | per-screen-line display geometry of a window: buffer start/end per row, y, height, partial rows, vscroll, text-area edges (cells on a TTY) |
-| `elate_screenshot` | TTY: rendered screen as text (optionally ANSI-colored). GUI: PNG of the Emacs window, returned as MCP image content plus a JSON block with path + dimensions |
+| `elate_screenshot` | TTY: rendered screen as text (optionally ANSI-colored). GUI: PNG of the Emacs window, returned as MCP image content plus a JSON block with path + dimensions; `at`/`after` take several at given times |
 | `elate_redraw_check` | stale display: compares the GUI frame with a full redraw of it; bounding box, whether window starts moved, pictures |
 | `elate_buffer` / `elate_messages` / `elate_echo` | targeted reads (`elate_messages` is cursor-based: only news since the last call); `elate_buffer` takes `props` for face/text-property runs + overlays |
 | `elate_popups` | capture visible popups as text: which-key, transient, hydra, corfu/company, completion-preview, child frames |
@@ -1236,6 +1238,9 @@ transcript-logged into the session JSONL just like CLI commands.
   puts your package on `load-path` (and loads files).
 - `--config bare`: `emacs -Q` plus the elate agent only.
 - `--init-file PATH`: your own init file, still sandboxed.
+- GUI sessions start with `select-enable-clipboard` nil in every mode, so
+  kill and yank leave your clipboard alone; your init file or `--eval` can
+  turn it back on.
 - `--config clean-install`: minimal defaults, but the `--load` package
   is **installed for real** instead of load-path injection (next
   section).

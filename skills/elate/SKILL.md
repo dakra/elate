@@ -149,6 +149,7 @@ Details for all of these: INPUT.md and INSPECT.md.
 | run ERT inside a live session; lint; profile | `test`, `lint`, `profile run`, `bench` | INSPECT.md |
 | Emacs crashed | `session_died` in the result, `logs`, `wait dead` | INSPECT.md |
 | images, fringes, fonts, child frames: real pixels | `--ui gui`, `screenshot --window/--region`, `pixel` | GUI.md |
+| an effect too short for one screenshot (flash, fade, popup) | `screenshot --at 0,50,150 --after FORM` | GUI.md |
 | leftovers on screen after a change (stale display) | `redraw-check`, `{"assert": {"redraw": true}}` | GUI.md |
 | code opens a context menu or dialog | `menu`, `menu choose ITEM`, `menu dismiss` | GUI.md |
 | GUI frames get in the user's way | `start --monitor N --position X,Y --background` | GUI.md |

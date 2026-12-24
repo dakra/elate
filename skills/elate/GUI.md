@@ -94,6 +94,27 @@ uvx elate -s g pixel 5 5 --window '*scratch*'   # {"rgb": "#123456", ...}
   channel) and `"max_diff"` (SCRIPTING.md); a mismatch writes
   `<name>.actual.png` and `<name>.diff.png` (differing pixels in red).
 
+## Short effects
+
+```sh
+uvx elate -s g screenshot -o fade.png --at 0,50,150,300 --after '(my-pkg-flash)'
+```
+One picture at each time, in ms after Emacs begins to evaluate the form
+(without `--after`: from now on): `fade-000ms.png`, `fade-050ms.png`, …
+
+- `taken_ms` says when each picture was really taken, to about 30 ms if no
+  other session captures at the same time. On macOS elate takes one picture
+  after another, which needs 100 to 200 ms each: closer times come later and
+  later. For exact close times, repeat the effect with one time per call.
+- Pictures are taken while the form runs. Its time limit is 10 s after the
+  last picture; as with `eval`, a form that never yields then needs
+  `interrupt`. To see a real command, let the command loop run it: `--after
+  '(setq unread-command-events (listify-key-sequence (kbd "C-v")))'`.
+- If the form fails, Emacs begins it late, or the window goes away, the
+  result has `"ok": false`, the `error`, and every picture that was taken.
+- `--region`, `--window` and `--points` crop every picture, by the layout
+  before the form.
+
 ## Stale display
 
 ```sh

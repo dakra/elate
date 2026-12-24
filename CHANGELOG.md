@@ -57,6 +57,17 @@ Ghostel with GUI sessions.
 - The docs no longer claim that a session has no network; SESSIONS.md says
   what a real config can reach.
 
+The clipboard and short effects, from more GUI tests on macOS.
+
+- **Kill and yank in a GUI session leave the user's clipboard alone.** Every
+  kill replaced what the user had copied, and a yank could insert it.
+  Sessions start with `select-enable-clipboard` nil; a test that needs the
+  real clipboard sets it to t with `--eval` or in its init file.
+- **`screenshot --at MS,MS,... [--after FORM]`** (MCP `at`, `after`) takes
+  pictures at these times after Emacs begins to evaluate the form, for
+  effects too short for a single screenshot. Each picture says when it was
+  really taken, which on macOS can be late if they are close together.
+
 Scenario runs that fail faster and say why, from about 1,250 calls of agents
 working on other packages.
 

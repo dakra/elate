@@ -12,11 +12,15 @@ Needs Pillow (the ``elate[image]`` extra).
 
 from __future__ import annotations
 
+import contextlib
 import tempfile
+import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .errors import ElateError
+from .errors import ElateError, EvalTimeout, UsageError
 
 if TYPE_CHECKING:  # pragma: no cover
     from .session import Session
@@ -144,15 +148,23 @@ def capture(sess: "Session", out: Path, region: tuple[int, int, int, int]
     """Capture SESS's frame into OUT, cropped and/or scaled to points."""
     from . import screenshot as shot
 
-    image_mod = _pil()
+    _pil()
     frame = frame_geometry(sess)
     with tempfile.TemporaryDirectory(prefix="elate-shot-") as tmp:
         full = Path(tmp) / "full.png"
         shot.capture_gui(sess, full, _outer_size(frame))
-        with image_mod.open(full) as img:
-            img.load()
-            box, scale, rel = crop_box(frame, img.size, region, buffer, window)
-            part = img.crop(box)
+        return _crop(full, out, frame, region, buffer, window, points)
+
+
+def _crop(full: Path, out: Path, frame: dict[str, Any],
+          region: tuple[int, int, int, int] | None, buffer: str | None,
+          window: bool, points: bool) -> dict[str, Any]:
+    """Write the wanted part of the capture FULL to OUT."""
+    image_mod = _pil()
+    with image_mod.open(full) as img:
+        img.load()
+        box, scale, rel = crop_box(frame, img.size, region, buffer, window)
+        part = img.crop(box)
     if points and scale != 1:
         part = part.resize((max(1, round(part.width / scale)),
                             max(1, round(part.height / scale))),
@@ -297,10 +309,154 @@ def gui_screenshot(sess: "Session", out: Path,
                        window=window or buffer is not None, points=points)
     result = shot.capture_gui(sess, out)
     try:
-        frame = frame_geometry(sess)
-        _, scale = _reference(frame, (result["width"], result["height"]))
-        result["scale"] = round(scale, 3)
-        result["units"] = "device-pixels" if scale != 1 else "points"
+        result.update(_scale(frame_geometry(sess), result))
     except ElateError:
         pass
     return result
+
+
+def _scale(frame: dict[str, Any], picture: dict[str, Any]) -> dict[str, Any]:
+    """The "scale" and "units" of an uncropped PICTURE of FRAME."""
+    _, scale = _reference(frame, (picture["width"], picture["height"]))
+    return {"scale": round(scale, 3),
+            "units": "device-pixels" if scale != 1 else "points"}
+
+
+MAX_TIMES = 20
+MAX_TIME_MS = 60_000
+
+
+def parse_times(text: str) -> list[int]:
+    try:
+        return [int(part) for part in text.split(",")]
+    except ValueError:
+        raise UsageError(f"--at takes milliseconds like 50,150,300, "
+                         f"got {text!r}") from None
+
+
+def gui_series(sess: "Session", out: Path, at: list[int],
+               after: str | None = None,
+               region: tuple[int, int, int, int] | None = None,
+               window: bool = False, buffer: str | None = None,
+               points: bool = False, via: str | None = None,
+               ) -> dict[str, Any]:
+    """Pictures of SESS's frame AT these many ms after a common start.
+
+    The start is when Emacs begins to evaluate the form AFTER, or now
+    without one. Each picture goes to OUT with its time added to the name,
+    and "taken_ms" is about when it was really taken. A crop uses the
+    window layout from before the form. VIA is for the transcript.
+    """
+    from . import screenshot as shot
+    from . import session as S
+
+    if (not 1 <= len(at) <= MAX_TIMES or at != sorted(set(at))
+            or at[0] < 0 or at[-1] > MAX_TIME_MS):
+        raise UsageError(f"the times must be 1 to {MAX_TIMES} increasing "
+                         f"numbers of ms, at most {MAX_TIME_MS}; got {at}")
+    tag = {"via": via} if via else {}
+    cropped = (region is not None or window or buffer is not None or points)
+    if cropped:
+        _pil()
+    # This waits for a busy Emacs, which could not begin the form in time.
+    frame = (frame_geometry(sess) if cropped or after is not None else None)
+    # As with a single screenshot: a crop is of the selected frame, else
+    # the picture is of the largest one.
+    grab, lead, overlap = shot.grabber(
+        sess, _outer_size(frame) if cropped else None)
+
+    def crop(full: Path, path: Path) -> dict[str, Any]:
+        return _crop(full, path, frame, region, buffer,
+                     window or buffer is not None, points)
+
+    digits = len(str(at[-1]))
+    paths = [out.with_name(f"{out.stem}-{ms:0{digits}d}ms{out.suffix or '.png'}")
+             for ms in at]
+    out.parent.mkdir(parents=True, exist_ok=True)
+    result: dict[str, Any] = {}
+    pictures: list[dict[str, Any]] = []
+    with (tempfile.TemporaryDirectory(prefix="elate-shot-") as tmp,
+          ThreadPoolExecutor(len(at) if overlap else 1) as pool,
+          S._kept_active(sess)):
+        # What prevents every picture should fail before the form runs.
+        first = Path(tmp) / "first.png"
+        grab(first)
+        if cropped:
+            crop(first, first)
+        fulls = [Path(tmp) / p.name for p in paths] if cropped else paths
+        # Emacs waits for the start, so that both sides know it.
+        start = time.time() + (lead if after is None else 0.3)
+        # Not in the pool: an interrupted elate must not wait for the form.
+        form = threading.Thread(daemon=True, target=lambda: result.update(
+            _eval_at(sess, after or "", start, at[-1] / 1000 + 11, tag)))
+        if after is not None:
+            form.start()
+        shots = []
+        for ms, full in zip(at, fulls):
+            time.sleep(max(0.0, start + ms / 1000 - lead - time.time()))
+            shots.append(pool.submit(grab, full))
+        if after is not None:
+            form.join()
+            began = result.pop("started", start)
+            if began - start > 0.05 and not result.get("error"):
+                result["error"] = (
+                    "Emacs was busy and began the form "
+                    f"{round((began - start) * 1000)} ms late, so the "
+                    "pictures were taken too early")
+            start = began
+        for ms, future, full, path in zip(at, shots, fulls, paths):
+            picture: dict[str, Any] = {"at_ms": ms}
+            pictures.append(picture)
+            try:
+                picture["taken_ms"] = round((future.result() - start) * 1000)
+                if cropped:
+                    picture.update(crop(full, path))
+                else:
+                    width, height = shot.png_dimensions(path)
+                    picture.update({"path": str(path), "width": width,
+                                    "height": height, "format": "png"})
+                sess.log("screenshot", output=str(path), at_ms=ms, **tag)
+            except Exception as exc:  # noqa: BLE001 - keep the other pictures
+                picture["error"] = _message(exc)
+    failed = [p for p in pictures if "error" in p]
+    if failed and not result.get("error"):
+        result["error"] = (f"{len(failed)} of {len(at)} pictures failed: "
+                           f"{failed[0]['error']}")
+        result.update(_death(sess))
+    if not cropped and not sess.is_busy():
+        for picture in pictures:
+            with contextlib.suppress(ElateError):  # another size, or no answer
+                if "path" in picture:
+                    picture.update(_scale(frame_geometry(sess), picture))
+    return {"ok": not result.get("error"), "pictures": pictures, **result}
+
+
+def _eval_at(sess: "Session", form: str, start: float, timeout: float,
+             tag: dict[str, str]) -> dict[str, Any]:
+    """The result of evaluating FORM at START; every failure is an "error"."""
+    from . import session as S
+
+    try:
+        sess.log("eval", form=form, timeout=timeout, **tag)
+        result = sess.semantic().eval_form(form, timeout, at=start)
+    except EvalTimeout as exc:
+        result = {"error": f"{exc} -- {S.stuck_hint(sess)}"}
+    except Exception as exc:  # noqa: BLE001 - keep the pictures
+        result = {"error": _message(exc), **_death(sess)}
+    sess.log("eval-result", **result, **tag)
+    return result
+
+
+def _message(exc: Exception) -> str:
+    return (str(exc) if isinstance(exc, ElateError)
+            else f"{type(exc).__name__}: {exc}")
+
+
+def _death(sess: "Session") -> dict[str, Any]:
+    """What to report if SESS's Emacs has died, else nothing."""
+    from . import session as S
+
+    if not S.died_during(sess):
+        return {}
+    enrich = S.crash_enrichment(sess)
+    return {"session_died": True, "error": S.death_message(enrich), **enrich}

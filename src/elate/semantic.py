@@ -203,7 +203,8 @@ class SemanticChannel:
     def eval_form(self, source: str, timeout: float = DEFAULT_TIMEOUT,
                   backtrace: bool = False,
                   buffer: str | None = None,
-                  json_result: bool = False) -> dict[str, Any]:
+                  json_result: bool = False,
+                  at: float | None = None) -> dict[str, Any]:
         """Evaluate elisp SOURCE (one or more forms) with full error capture.
 
         Returns {"value": str|None, "error": str|None, "backtrace": str|None,
@@ -217,8 +218,11 @@ class SemanticChannel:
         (parsed, not a printed sexp string) when the elisp value has a
         faithful JSON shape; "value-encoding" says which form came back
         ("json" or the "printed" fallback) -- check it, never guess.
+        With AT (a time.time() value), Emacs waits until then, within
+        TIMEOUT; "started" says when the evaluation really began.
         """
         b64 = base64.b64encode(source.encode("utf-8")).decode("ascii")
         inner = max(timeout - 1.0, timeout * 0.8)
-        return self.rpc("eval", b64, round(inner, 3), backtrace, buffer,
+        fn = ("eval",) if at is None else ("eval-at", at)
+        return self.rpc(*fn, b64, round(inner, 3), backtrace, buffer,
                         json_result, timeout=timeout)

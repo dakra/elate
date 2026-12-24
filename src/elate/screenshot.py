@@ -19,8 +19,9 @@ import shutil
 import struct
 import subprocess
 import sys
+import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from .errors import ElateError, RpcError, ScreenshotError
 
@@ -60,7 +61,7 @@ def capture_gui(sess: "Session", out_path: Path,
     if sys.platform == "darwin":
         _capture_macos(sess, out_path, size_hint)
     elif sys.platform.startswith("linux"):
-        _capture_x11(sess, out_path)
+        _capture_x11(sess, _x11_window_id(sess), out_path)
     else:
         raise ElateError(
             f"GUI screenshots are not supported on {sys.platform} "
@@ -75,6 +76,31 @@ def capture_gui(sess: "Session", out_path: Path,
         )
     return {"path": str(out_path), "width": width, "height": height,
             "format": "png"}
+
+
+def grabber(sess: "Session", size_hint: tuple[float, float] | None = None,
+            ) -> tuple[Callable[[Path], float], float, bool]:
+    """For pictures at given times: (GRAB, LEAD, OVERLAP).
+
+    GRAB captures SESS's window into a path without asking Emacs, and
+    returns about when the window looked like that: LEAD seconds after the
+    call, or later if the system is busy with other captures. OVERLAP says
+    whether several calls may run at once. SIZE_HINT is as in `capture_gui`.
+    """
+    if sys.platform == "darwin":
+        def grab(path: Path) -> float:
+            _capture_macos(sess, path, size_hint)
+            return time.time() - 0.04
+        # `screencapture` fails when some 8 of them run at once.
+        return grab, 0.08, False
+
+    window_id = _x11_window_id(sess)
+
+    def grab_x11(path: Path) -> float:
+        begin = time.time()
+        _capture_x11(sess, window_id, path)
+        return begin + 0.01
+    return grab_x11, 0.01, True
 
 
 # ---------------------------------------------------------------------------
@@ -225,10 +251,13 @@ def _capture_macos(sess: "Session", out_path: Path,
             reason="window_gone",
         )
     # -x: no sound, -o: no window shadow, -l: capture window by CGWindowID.
-    proc = subprocess.run(
-        ["screencapture", "-x", "-o", "-l", str(window_id), str(out_path)],
-        capture_output=True, text=True, timeout=15.0,
-    )
+    try:
+        proc = subprocess.run(
+            ["screencapture", "-x", "-o", "-l", str(window_id), str(out_path)],
+            capture_output=True, text=True, timeout=15.0,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise ElateError("screencapture did not finish within 15s") from exc
     failed = proc.returncode != 0
     empty = not out_path.is_file() or out_path.stat().st_size == 0
     if failed or empty:
@@ -269,8 +298,7 @@ def _x11_window_id(sess: "Session") -> str:
     return str(window_id)
 
 
-def _capture_x11(sess: "Session", out_path: Path) -> None:
-    window_id = _x11_window_id(sess)
+def _capture_x11(sess: "Session", window_id: str, out_path: Path) -> None:
     env = None
     if sess.display:
         env = {**os.environ, "DISPLAY": sess.display}

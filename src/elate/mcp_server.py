@@ -13,6 +13,7 @@ like CLI commands, tagged with via="mcp".
 from __future__ import annotations
 
 import base64
+import contextlib
 import functools
 import json
 import os
@@ -1830,6 +1831,13 @@ def elate_screenshot(
     points: Annotated[bool, Field(description=(
         "GUI only: scale the PNG to points instead of device pixels "
         "(a Retina capture is 2x). Needs elate[image]."))] = False,
+    at: Annotated[list[int] | None, Field(max_length=20, description=(
+        "GUI only: one picture at each of these times, in ms after the "
+        "start (increasing, at most 60000), for effects too short to catch "
+        "otherwise."))] = None,
+    after: Annotated[str | None, Field(description=(
+        "With at: the start is when Emacs begins to evaluate this form "
+        "(default: now). Its time limit is 10 s after the last picture."))] = None,
 ) -> str | list[str | Image]:
     """Capture the rendered screen (what a human would see).
 
@@ -1839,7 +1847,9 @@ def elate_screenshot(
     inspect a session that died. GUI sessions: a PNG of the Emacs window,
     returned as actual image content alongside a JSON text block with
     the saved path, pixel dimensions, "scale" (device pixels per frame
-    pixel) and "units"; region/window crop it. Needs a live session, and
+    pixel) and "units"; region/window crop it. With at, "pictures" lists
+    them, each with "taken_ms", about when it was really taken, and the
+    form's "value" or "error" is included. Needs a live session, and
     on macOS the Screen Recording permission (a missing permission comes
     back as an actionable error). For structured facts prefer
     elate_state; use the screenshot to check actual rendering, faces,
@@ -1858,16 +1868,28 @@ def elate_screenshot(
             sess.require_alive()
             stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
             out = sess.dir / "log" / f"screenshot-{stamp}.png"
-            result = image.gui_screenshot(
-                sess, out,
-                region=image.parse_region(region) if region else None,
-                window=window, buffer=buffer, points=points)
+            crop: dict[str, Any] = {
+                "region": image.parse_region(region) if region else None,
+                "window": window, "buffer": buffer, "points": points}
+            if at is not None:
+                result = image.gui_series(sess, out, at, after=after,
+                                          via="mcp", **crop)
+                if not result["ok"]:
+                    with contextlib.suppress(Exception):
+                        result.update(S.state_dump(sess))
+                return [_ok(result), *(Image(path=p["path"])
+                                       for p in result["pictures"]
+                                       if "path" in p)]
+            if after is not None:
+                raise ElateError("after needs at")
+            result = image.gui_screenshot(sess, out, **crop)
             sess.log("screenshot", via="mcp", output=result["path"],
                      width=result["width"], height=result["height"])
             return [_ok(result), Image(path=result["path"])]
-        if region or window or buffer or points:
-            raise ElateError("region/window/buffer/points apply to GUI "
-                             "screenshots only")
+        if (region or window or buffer or points or at is not None
+                or after is not None):
+            raise ElateError("region/window/buffer/points/at/after apply to "
+                             "GUI screenshots only")
         if sess.raw().pane_info() is None:
             raise ElateError(
                 f"session {session!r} has no tmux pane left to capture "

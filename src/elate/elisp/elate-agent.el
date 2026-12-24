@@ -899,6 +899,15 @@ multi-megabyte value would blow the controller's subprocess timeout and
 masquerade as a busy/blocked Emacs.  Truncated results carry
 :truncated t and the full :value-length.")
 
+(defun elate--rpc-eval-at (time &rest args)
+  "Call `elate--rpc-eval' with ARGS at TIME, a `float-time'.
+The reply also has :started, the time at which that happened."
+  ;; On macOS `sleep-for' can take 30 ms longer than asked.
+  (sleep-for (max 0 (- time (float-time) 0.05)))
+  (while (< (float-time) time))
+  (let ((started (float-time)))
+    (append (apply #'elate--rpc-eval args) (list :started started))))
+
 (defun elate--rpc-eval (form-b64 &optional timeout want-frames buffer
                                  json-result)
   "Evaluate the elisp source decoded from FORM-B64.

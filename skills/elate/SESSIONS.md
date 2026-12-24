@@ -48,6 +48,15 @@ agents on one machine
   the package for real (autoloads, Package-Requires, byte-compilation
   verified; see RECIPES.md).
 
+### The clipboard
+
+GUI sessions start with `select-enable-clipboard` nil, in every config mode:
+a kill does not replace what the user copied, and a yank does not insert it.
+Code that uses the clipboard itself (`gui-set-selection`,
+`clipboard-kill-region`) still reaches the real one, and so does a session
+that sets the variable to t, in its init file or with `--eval`. Selecting a
+region sets the primary selection (mouse-2 paste), which Emacsen share.
+
 ### Loading a real config
 
 Only `$HOME` and the XDG directories are replaced. The network, the package
