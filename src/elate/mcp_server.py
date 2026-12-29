@@ -518,15 +518,20 @@ def elate_purge(
 
 @server.tool(annotations=_READONLY)
 @_threaded
-def elate_list() -> str:
-    """List all known elate sessions with status (running/dead/stopped).
+def elate_list(
+    status: Annotated[Literal["running", "stopped", "all"] | None, Field(
+        description="running, stopped (stopped, dead and corrupt ones), or "
+        "all. Default: all but cleanly stopped ones, whose number is in "
+        "`stopped`.")] = None,
+) -> str:
+    """List known elate sessions with status (running/dead/stopped).
 
     Sessions survive MCP reconnects -- use this to rediscover a session
     you started earlier, or to find leftovers to elate_stop. Summary
     fields only; elate_info has the full details (incl. init_error).
     """
     try:
-        return _ok({"sessions": S.list_sessions()})
+        return _ok(S.select_status(S.list_sessions(), status))
     except Exception as exc:
         return _fail(exc)
 
@@ -623,8 +628,8 @@ def elate_keys(
         "How to deliver the keys. 'semantic' (default): execute-kbd-macro "
         "inside Emacs -- synchronous and precise. It runs through the command "
         "loop, so the keys obey active keymaps (in evil normal state plain "
-        "letters are commands, not text), a sequence ending with an open "
-        "prompt does NOT hold it open (a bare 'M-x' errors), and a command "
+        "letters are commands, not text), a sequence that ends at an open "
+        "prompt fails and cancels the prompt, and a command "
         "that rings the bell aborts the whole sequence (the error names the "
         "culprit). 'events': queue on unread-command-events -- asynchronous; "
         "USE THIS to open a minibuffer prompt and leave it open, or to "
@@ -1859,15 +1864,12 @@ def elate_screenshot(
     try:
         sess = _load(session, require_alive=False)
         if sess.ui == "gui":
-            import datetime as _dt
-
             from . import image
 
             if ansi:
                 raise ElateError("ansi applies to TTY text screenshots only")
             sess.require_alive()
-            stamp = _dt.datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            out = sess.dir / "log" / f"screenshot-{stamp}.png"
+            out = sess.new_screenshot_path()
             crop: dict[str, Any] = {
                 "region": image.parse_region(region) if region else None,
                 "window": window, "buffer": buffer, "points": points}
@@ -2137,8 +2139,11 @@ def elate_popups(
     Detects the common popup mechanisms -- which-key, transient, hydra's
     lv window, corfu/company completion popups, completion-preview, and
     any child frame (posframe & friends) -- and returns
-    {"popups": [{kind, buffer?, text}]}; an empty list means no popup is
-    showing. Mechanisms not installed in the session simply never match.
+    {"popups": [{kind, buffer?, text, frame?}]}; an empty list means no
+    popup is showing. A child frame's `frame` has its parent, position
+    (relative to the parent), size (both in `units`: pixels, or chars on a
+    TTY), cols and lines. Mechanisms not installed in the session simply
+    never match.
     elate_state's "popups" field lists the active kinds, so you know
     when calling this is worthwhile.
     """

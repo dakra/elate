@@ -20,6 +20,7 @@ import time
 import urllib.parse
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -38,7 +39,7 @@ from .errors import (
     WaitTimeout,
     rejecting,
 )
-from .paths import sessions_root
+from .paths import emacs_binary, sessions_root
 from .raw import SESSION as TMUX_SESSION, RawChannel
 from .semantic import elisp_string
 from .semantic import SemanticChannel
@@ -122,6 +123,12 @@ class Session:
         scratch = self.dir / "scratch"
         scratch.mkdir(parents=True, exist_ok=True)
         return scratch
+
+    def new_screenshot_path(self) -> Path:
+        """Where a picture goes by default; microseconds keep two taken
+        within a second apart."""
+        return (self.dir / "log" /
+                f"screenshot-{datetime.now():%Y%m%d-%H%M%S-%f}.png")
 
     @property
     def init_error_path(self) -> Path:
@@ -543,23 +550,43 @@ def list_sessions(creators: bool = True) -> list[dict[str, Any]]:
     return out
 
 
+def select_status(sessions: list[dict[str, Any]], status: str | None,
+                  ) -> dict[str, Any]:
+    """The "sessions" with STATUS: "running", "stopped" (all that do not
+    run), or "all". None leaves out only those that were stopped, not dead
+    or corrupt ones, and adds their number as "stopped"."""
+    if status is None:
+        kept = [s for s in sessions if s["status"] != "stopped"]
+        return {"sessions": kept, "stopped": len(sessions) - len(kept)}
+    return {"sessions": [s for s in sessions if status == "all"
+                         or (s["status"] == "running") == (status == "running")]}
+
+
 # ---------------------------------------------------------------------------
 # Lifecycle
 
+def find_emacsclient(emacs_path: str) -> str | None:
+    """The emacsclient installed with EMACS_PATH, else the one on PATH."""
+    directory = Path(emacs_path).parent
+    # A self-contained Emacs.app has it in Contents/MacOS/bin.
+    for client in (directory / "emacsclient", directory / "bin/emacsclient"):
+        if client.is_file():
+            return str(client)
+    return shutil.which("emacsclient")
+
+
 def _resolve_emacs(emacs: str | None) -> tuple[str, str]:
-    """Resolve the emacs binary and a matching emacsclient."""
+    """Resolve the emacs binary (or macOS app bundle) and its emacsclient."""
     emacs_path = emacs or shutil.which("emacs")
     if not emacs_path:
         raise NotRunnable("no emacs binary found (use --emacs PATH)")
-    emacs_path = str(Path(emacs_path).expanduser())
+    emacs_path = emacs_binary(emacs_path)
     if not shutil.which(emacs_path):
         raise NotRunnable(f"not an executable emacs binary: {emacs_path}")
-    sibling = Path(emacs_path).parent / "emacsclient"
-    if sibling.is_file():
-        return emacs_path, str(sibling)
-    client = shutil.which("emacsclient")
+    client = find_emacsclient(emacs_path)
     if not client:
-        raise NotRunnable("no emacsclient found next to emacs or on PATH")
+        raise NotRunnable(f"no emacsclient found next to {emacs_path}, in "
+                          "bin/ there, or on PATH")
     return emacs_path, client
 
 
@@ -2099,15 +2126,13 @@ def _screen_tail(sess: Session, lines: int = 12) -> list[str]:
 
 def screen_lines(sess: Session) -> list[str]:
     """The whole screen of a TTY session; for a GUI session the visible
-    text of each window under its buffer name, the selected window last."""
+    text of each window under its buffer name, the selected window last.
+    Child frames and an active minibuffer are included."""
     if sess.ui == "tty":
         return sess.raw().capture_pane().rstrip("\n").splitlines()
-    leaves = _window_leaves(sess.semantic().rpc("state", None, True,
-                                                timeout=2.0).get("windows"))
-    leaves.sort(key=lambda leaf: leaf.get("selected") is True)
     out: list[str] = []
-    for leaf in leaves:
-        out += [f"--- {leaf['buffer']} ---", *(leaf["text"] or "").splitlines()]
+    for win in sess.semantic().rpc("screen", timeout=2.0)["windows"]:
+        out += [f"--- {win['buffer']} ---", *win["text"].splitlines()]
     return out
 
 
@@ -2235,10 +2260,10 @@ def observe(sess: Session, then: str, sent: float, raw: bool = False,
     parked in the debugger; an Emacs that stays busy raises WaitTimeout.
     With RAW the input came as terminal bytes, which may still be on
     their way while Emacs looks idle. The view has the selected window's
-    buffer with point, the windows' buffers, the prompt, and the echo
-    area; THEN (see :func:`parse_then`) adds the "screen" (see
-    :func:`screen_lines`; empty lines in a row become one) or a buffer's
-    "text".
+    buffer with point, the windows' buffers, the prompt (with the selected
+    completion candidate, if any), and the echo area; THEN (see
+    :func:`parse_then`) adds the "screen" (see :func:`screen_lines`; empty
+    lines in a row become one) or a buffer's "text".
     """
     view, name = parse_then(then)
     tag = {"via": via} if via else {}
@@ -2262,10 +2287,12 @@ def observe(sess: Session, then: str, sent: float, raw: bool = False,
     _wait_loop(sess, timeout, "Emacs to be idle after the input", handled)
     state = sess.semantic().rpc("state", None, True)
     prompt = state.get("minibuffer")
+    selected = ((prompt or {}).get("completions") or {}).get("selected")
     out: dict[str, Any] = {
         **{k: state.get(k) for k in ("buffer", "line", "column")},
         "windows": [w.get("buffer") for w in _window_leaves(state.get("windows"))],
-        "prompt": {k: prompt.get(k) for k in ("prompt", "contents")}
+        "prompt": {**{k: prompt.get(k) for k in ("prompt", "contents")},
+                   **({"selected": selected} if selected else {})}
         if prompt else None,
         "echo": state.get("echo"),
         **{k: state[k] for k in ("popups", "in-debugger") if state.get(k)},

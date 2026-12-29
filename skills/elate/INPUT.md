@@ -24,10 +24,11 @@ Why: semantic delivery runs `execute-kbd-macro`, which runs the keys
 **through the command loop** — so they obey whatever keymaps are active.
 In an evil buffer in *normal* state, `type "abc"` sends the commands `a`,
 `b`, `c`, not the text; enter insert state (or use `--raw`) first. And it
-does **not** block on an open minibuffer prompt — it exits the prompt with
-empty input (bare `M-x` errors with "'' is not a valid command name").
-`--events` queues on `unread-command-events` instead, so the prompt stays
-open for you to inspect (`state` shows prompt + candidates) and answer.
+cannot leave a prompt open: if the keys end at a prompt they opened (`C-x k`,
+`M-x`), elate **cancels the prompt and the call fails**, naming the prompt.
+Send the answer too (`C-x k RET`), or use `--events`: it queues on
+`unread-command-events` instead, so the prompt stays open for you to inspect
+(`state` shows prompt + candidates) and answer.
 
 `--events` delivery is **asynchronous**: the call returns once the keys
 are queued, so follow it with a `wait` (`wait prompt`, `wait idle`, …)
@@ -46,7 +47,9 @@ $ elate -s s keys 'M-x' --events --then state
  "contents": ""}, "echo": null}}
 ```
 
-`screen` adds the screen (GUI: the visible text of each window), `buffer`
+`prompt` has the `selected` candidate if vertico or `*Completions*` marks one.
+`screen` adds the screen (GUI: the visible text of each window, child frame
+and active minibuffer, completion candidates included), `buffer`
 the text of the selected buffer, `buffer=NAME` that of another one (`text` is
 null with a `text-error` if it does not exist). Delivery stays what you
 chose: a key that opens a prompt still needs `--events`. If Emacs stays busy

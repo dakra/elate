@@ -75,6 +75,8 @@ uvx elate -s g screenshot -o box.png --region 0,0,200,80 --points
 uvx elate -s g pixel 5 5 --window '*scratch*'   # {"rgb": "#123456", ...}
 ```
 
+- Without `-o` the PNG goes into the session's `log` directory (`path` in the
+  result), which `purge` and `stop --purge` delete.
 - Every GUI screenshot reports `scale` (device pixels per frame pixel; 2
   on Retina) and `units`: captures are device pixels unless `--points`.
   `--region X,Y,W,H` is in frame pixels — the space `window-pixel-edges`

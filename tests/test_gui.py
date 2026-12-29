@@ -190,6 +190,45 @@ def test_gui_start_and_info(gui_sess: S.Session) -> None:
     assert "headless" not in info  # not headless on this machine
 
 
+def test_gui_screen_text_and_child_frame(gui_sess: S.Session) -> None:
+    """A minibuffer that a child frame shows, as vertico-posframe does it."""
+    reset_scratch(gui_sess)
+    sem = gui_sess.semantic()
+    assert sem.eval_form(
+        "(progn (run-at-time 0 nil (lambda () (minibuffer-with-setup-hook"
+        "  (lambda () (let ((ov (make-overlay (point-max) (point-max))))"
+        "    (overlay-put ov 'after-string \"\\ncand1\\ncand2\")))"
+        '  (read-string "Pick: ")))) t)')["error"] is None
+    S.wait_prompt(gui_sess)
+    try:
+        assert S.screen_lines(gui_sess) == [
+            "--- *scratch* ---", "---  *Minibuf-1* ---",
+            "Pick: ", "cand1", "cand2"]
+        assert sem.eval_form(
+            "(progn (setq elate-test-frame (make-frame"
+            " `((parent-frame . ,(window-frame (minibuffer-window)))"
+            "   (minibuffer . nil) (undecorated . t) (no-accept-focus . t)"
+            "   (left . 40) (top . 50) (width . 30) (height . 5))))"
+            " (set-window-buffer (frame-root-window elate-test-frame)"
+            "  (window-buffer (active-minibuffer-window))) t)"
+        )["error"] is None
+        [pop] = sem.rpc("popups")["popups"]
+        assert pop["text"] == "Pick: \ncand1\ncand2"
+        frame = pop["frame"]
+        assert frame["units"] == "pixels" and frame["position"] == [40, 50]
+        assert (frame["cols"], frame["lines"]) == (30, 5)
+        for size, chars, unit in ((frame["size"][0], 30, "width"),
+                                  (frame["size"][1], 5, "height")):
+            assert size >= chars * int(
+                sem.eval_form(f"(frame-char-{unit})")["value"])
+        assert S.screen_lines(gui_sess).count("cand2") == 2
+    finally:
+        sem.eval_form("(progn (when (frame-live-p elate-test-frame)"
+                      " (delete-frame elate-test-frame)) t)")
+        sem.rpc("keys", "C-g", "events")
+        S.wait_idle(gui_sess)
+
+
 def test_gui_semantic_channel(gui_sess: S.Session) -> None:
     data = gui_sess.semantic().eval_form("(+ 20 22)")
     assert data["error"] is None and data["value"] == "42"

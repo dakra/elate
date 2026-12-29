@@ -2,6 +2,33 @@
 
 ## Unreleased
 
+Feedback from an agent that tested an Emacs fork for a day.
+
+- **`keys` that end at a prompt fail and cancel the prompt**, and the error
+  names it. Emacs answers an open prompt when a keyboard macro ends, so
+  `keys 'C-x k'` killed the buffer and reported success. Send the answer too
+  (`C-x k RET`), or use `--events` to leave the prompt open. The same holds for
+  `mouse`, for the MCP tools `elate_keys` and `elate_mouse`, and for scenario
+  steps.
+- **`popups`, `state` and a GUI `--then screen` return the text that Emacs
+  displays**: with overlay strings, such as vertico's candidates, and `display`
+  strings, without invisible text. A GUI `--then screen` includes child frames
+  and the active minibuffer.
+- **The selected completion candidate** of vertico or `*Completions*` is in
+  `state` as `minibuffer.completions.selected`, and in the `prompt` of
+  `--then`. Record `state` snapshots taken at such a prompt again.
+- **`popups` reports where a child frame is**: `frame` has its parent, position,
+  size, columns and lines.
+- **`--emacs` accepts a macOS app bundle**, and elate finds the `emacsclient`
+  that a self-contained `Emacs.app` has in `Contents/MacOS/bin`.
+- **`elate screenshot` of a GUI session saves into the session's `log`
+  directory** by default, as the MCP tool does; `purge` deletes it. `-o FILE`
+  chooses another place.
+- **`elate list` only counts cleanly stopped sessions**, as `stopped` in the
+  JSON output. `--status all` lists them, and so do `--older-than` and a
+  session name. The MCP tool `elate_list` has `status` too.
+- SESSIONS.md shows how to load a real configuration with its own
+  `user-emacs-directory`, and how to keep it from writing into the real one.
 - **`screenshot --at --after` begins the form on time in an idle Emacs.**
   macOS can wake an idle background app about 100 ms late, which elate
   reported as "Emacs was busy". The same holds for the MCP tool

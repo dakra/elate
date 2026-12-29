@@ -73,12 +73,34 @@ def test_list_name_filter_message(
     assert "no session named 'ghost'" in capsys.readouterr().out
 
 
-def test_list_default_still_lists_all(
-        elate_home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # Default (no name, --status all) keeps the original JSON shape.
-    assert cli.main(["--json", "list"]) == 0
-    out = json.loads(capsys.readouterr().out)
-    assert out["ok"] is True and out["sessions"] == []
+def test_list_counts_stopped_sessions(
+        elate_home: Path, capsys: pytest.CaptureFixture[str],
+        monkeypatch: pytest.MonkeyPatch) -> None:
+    def listed(*args: str) -> tuple[list[str], int | None]:
+        assert cli.main(["--json", "list", *args]) == 0
+        out = json.loads(capsys.readouterr().out)
+        return [s["name"] for s in out["sessions"]], out.get("stopped")
+
+    assert listed() == ([], 0)
+    rows = [{"name": f"{status}{owner}", "ui": "tty", "status": status,
+             "owner": owner, "emacs_version": "30.1", "uptime": None,
+             "idle_for": None if status == "running" else 10.0}
+            for owner in "ab" for status in ("running", "dead", "stopped")]
+    monkeypatch.setattr(S, "list_sessions", lambda: rows)
+    assert listed() == (["runninga", "deada", "runningb", "deadb"], 2)
+    assert listed("--owner", "a") == (["runninga", "deada"], 1)
+    assert listed("--status", "all") == ([r["name"] for r in rows], None)
+    assert listed("--status", "running") == (["runninga", "runningb"], None)
+    assert len(listed("--status", "stopped")[0]) == 4
+    # naming a session or an age asks for stopped ones too
+    assert listed("stoppeda") == (["stoppeda"], None)
+    assert len(listed("--older-than", "1s")[0]) == 4
+    assert cli.main(["--human", "list"]) == 0
+    assert "2 stopped session(s) not listed" in capsys.readouterr().out
+    rows[:] = [r for r in rows if r["status"] == "stopped"]
+    assert cli.main(["--human", "list"]) == 0
+    out = capsys.readouterr().out
+    assert "no running sessions" in out and "--status all" in out
 
 
 def test_list_prune_hint_when_many_inert(
@@ -88,7 +110,7 @@ def test_list_prune_hint_when_many_inert(
              "emacs_version": "30.1", "uptime": None, "idle_for": 10.0}
             for i in range(6)]
     monkeypatch.setattr(S, "list_sessions", lambda: many)
-    assert cli.main(["--human", "list"]) == 0
+    assert cli.main(["--human", "list", "--status", "all"]) == 0
     out = capsys.readouterr().out
     assert "6 inert session(s)" in out
     assert "elate purge --stopped-older-than" in out

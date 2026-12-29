@@ -27,6 +27,7 @@ from .errors import (
     UsageError,
     WaitTimeout,
 )
+from .paths import emacs_binary
 
 
 def _parse_size(value: str) -> tuple[int, int]:
@@ -422,9 +423,9 @@ def build_parser() -> argparse.ArgumentParser:
                     help="print just the names, one per line (also when "
                          "piped; with --json: {\"names\": [...]})")
     sp.add_argument("--status", choices=["running", "stopped", "all"],
-                    default="all",
-                    help="filter by liveness: running, stopped (stopped/dead/"
-                         "corrupt), or all (default)")
+                    help="running, stopped (stopped/dead/corrupt), or all; "
+                         "by default cleanly stopped sessions are only "
+                         "counted, unless you give a name or --older-than")
     sp.add_argument("--owner", metavar="NAME",
                     help="only sessions started with --owner NAME")
     sp.add_argument("--mine", action="store_true",
@@ -541,7 +542,9 @@ def build_parser() -> argparse.ArgumentParser:
                     "`command` field is what the sequence resolves to in the "
                     "focused buffer (null for an unbound key or a "
                     "multi-command sequence); `eval` a command directly to "
-                    "run it regardless of bindings.")
+                    "run it regardless of bindings. A sequence that ends at "
+                    "a prompt it opened fails and cancels the prompt: send "
+                    "the answer too, or use --events.")
     sp.add_argument("keys", help="key sequence in Emacs kbd notation, "
                                  "e.g. 'C-x C-f' or 'M-x foo RET'")
     grp = sp.add_mutually_exclusive_group()
@@ -960,7 +963,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("popups", help="capture visible popups as text "
                                   "(which-key, transient, hydra, "
-                                  "completion previews, child frames)")
+                                  "completion previews, child frames with "
+                                  "their place and size)")
 
     sub.add_parser("messages", help="new *Messages* output since last call")
 
@@ -973,7 +977,8 @@ def build_parser() -> argparse.ArgumentParser:
         description="Full-snapshot shape: current-buffer facts (buffer, "
                     "file, point, line, column, major-mode, minor-modes, "
                     "region, narrowed, modified), echo, minibuffer (prompt/"
-                    "input/completions or null), input-pending, "
+                    "input/completions, with the selected candidate, or "
+                    "null), input-pending, "
                     "last-command, idle (secs or null), recursion-depth + "
                     "in-debugger (non-zero/true = a recursive edit or the "
                     "Lisp debugger is eating input -- see `debug`), popups, "
@@ -1141,7 +1146,8 @@ def build_parser() -> argparse.ArgumentParser:
                                            "sessions, PNG for gui sessions")
     sp.add_argument("-o", "--output", metavar="FILE",
                     help="output file (tty default: stdout; gui default: "
-                         "./elate-<session>-<time>.png)")
+                         "screenshot-<time>.png in the session's log "
+                         "directory, which `purge` deletes)")
     sp.add_argument("--ansi", action="store_true",
                     help="tty only: include ANSI color escapes")
     sp.add_argument("--region", metavar="X,Y,W,H",
@@ -1771,10 +1777,6 @@ def cmd_list(args: argparse.Namespace) -> Result:
     name = getattr(args, "name", None) or args.session
     if name:
         sessions = [s for s in sessions if s["name"] == name]
-    if args.status == "running":
-        sessions = [s for s in sessions if s["status"] == "running"]
-    elif args.status == "stopped":  # everything inert: stopped/dead/corrupt
-        sessions = [s for s in sessions if s["status"] != "running"]
     if args.owner is not None:
         sessions = [s for s in sessions if s.get("owner") == args.owner]
     older_than = getattr(args, "older_than", None)
@@ -1784,18 +1786,26 @@ def cmd_list(args: argparse.Namespace) -> Result:
         sessions = [s for s in sessions
                     if s.get("idle_for") is not None
                     and s["idle_for"] >= older_than]
+    status = args.status or ("all" if name or older_than is not None else None)
+    data = S.select_status(sessions, status)
+    sessions = data["sessions"]
     if args.names:
+        del data["sessions"]
         names = [s["name"] for s in sessions]
-        return {"names": names}, "\n".join(names), 0
+        return {"names": names, **data}, "\n".join(names), 0
+    hidden = data.get("stopped") or 0
+    note = (f"{hidden} stopped session(s) not listed: `elate list --status "
+            "all` shows them, `elate purge --stopped-older-than 1h` reclaims "
+            "their sandboxes")
     if not sessions:
         what = (f"no session named {name!r}" if name else
                 f"no sessions inert for {_fmt_duration(older_than)}"
                 if older_than is not None else
                 f"no sessions owned by {args.owner!r}"
                 if args.owner is not None else
-                "no sessions" if args.status == "all" else
-                f"no {args.status} sessions")
-        return {"sessions": sessions}, what, 0
+                f"no {status} sessions" if status in ("running", "stopped")
+                else "no running sessions" if hidden else "no sessions")
+        return data, what + (f"\n{note}" if hidden else ""), 0
     # The OWNER column appears only when some session carries an owner
     # tag, so single-agent listings keep the compact four-column table.
     owned = any(s.get("owner") for s in sessions)
@@ -1824,10 +1834,12 @@ def cmd_list(args: argparse.Namespace) -> Result:
             line += f"{s.get('owner') or '-':<16} "
         lines.append(line + age)
     inert = sum(1 for s in sessions if s["status"] != "running")
-    if inert >= 5:
+    if hidden:
+        lines.append(f"\n{note}")
+    elif inert >= 5:
         lines.append(f"\n{inert} inert session(s) -- reclaim their sandboxes "
                      "with `elate purge --stopped-older-than 1h`")
-    return {"sessions": sessions}, "\n".join(lines), 0
+    return data, "\n".join(lines), 0
 
 
 def cmd_info(args: argparse.Namespace) -> Result:
@@ -1972,6 +1984,8 @@ def _with_then(args: argparse.Namespace, sess: S.Session,
     if seen["prompt"]:
         lines.append(f"prompt: {seen['prompt']['prompt'] or ''}"
                      f"{seen['prompt']['contents'] or ''}")
+        if "selected" in seen["prompt"]:
+            lines.append(f"selected: {seen['prompt']['selected']}")
     if seen["echo"]:
         lines.append(f"echo: {seen['echo']}")
     if seen.get("popups"):
@@ -2708,6 +2722,12 @@ def cmd_popups(args: argparse.Namespace) -> Result:
     for p in pops:
         head = f"== {p.get('kind')}" + (
             f" ({p['buffer']})" if p.get("buffer") else "") + " =="
+        if p.get("frame"):
+            fr = p["frame"]
+            head += (f"\n{fr['cols']}x{fr['lines']} characters, "
+                     f"{fr['size'][0]}x{fr['size'][1]} {fr['units']} at "
+                     f"{fr['position'][0]},{fr['position'][1]} in "
+                     f"{fr['parent']}")
         text = (p.get("text") or "").rstrip("\n")
         sections.append(head + (f"\n{text}" if text else ""))
     return data, "\n\n".join(sections), 0
@@ -2762,6 +2782,8 @@ def _human_state(data: dict[str, Any]) -> str:
             cands = comp["candidates"]
             more = " ..." if comp.get("truncated") else ""
             line += f"\ncompletions: {' '.join(cands[:10])}{more}"
+        if comp and comp.get("selected"):
+            line += f"\nselected: {comp['selected']}"
         lines.append(line)
     if data.get("echo"):
         lines.append(f"echo: {data['echo']}")
@@ -2880,17 +2902,13 @@ def cmd_screenshot(args: argparse.Namespace) -> Result:
     sess = _get_session(args)
     if sess.ui == "gui":
         from . import screenshot as shot
-        from datetime import datetime
-
         from . import image
 
         if args.ansi:
             raise ElateError("--ansi applies to TTY text screenshots only")
         sess.require_alive()
-        # Microseconds included so two shots within a second never overwrite.
-        out = Path(args.output or (
-            f"elate-{sess.name}-{datetime.now():%Y%m%d-%H%M%S-%f}.png"
-        )).expanduser().resolve()
+        out = (Path(args.output).expanduser().resolve() if args.output
+               else sess.new_screenshot_path())
         crop: dict[str, Any] = {
             "region": image.parse_region(args.region) if args.region else None,
             "window": args.window is not None, "buffer": args.window or None,
@@ -3506,7 +3524,7 @@ def _resolve_binaries(args: argparse.Namespace) -> list[str | None]:
     seen: set[str] = set()
     uniq: list[str | None] = []
     for b in binaries:  # resolve + fail fast before booting anything
-        resolved = str(Path(b).expanduser())
+        resolved = emacs_binary(b)
         if not (Path(resolved).is_file() and os.access(resolved, os.X_OK)):
             # Bare PATH names ("emacs") work on every other --emacs
             # surface; resolve them here too before rejecting.

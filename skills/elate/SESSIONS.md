@@ -67,13 +67,28 @@ a password reaches a running password manager.
 Turn such lookups off before the config loads, in a file of your own:
 
 ```sh
-cat > init.el <<'EOF'
+conf=~/.emacs.d dir=$PWD/conf-copy
+mkdir "$dir" && ln -s "$conf"/* "$dir"
+rm "$dir/var" && mkdir "$dir/var"    # an empty one for the config to write to
+cat > "$dir/elate.el" <<'EOF'
 (advice-add 'auth-source-search :override #'ignore)
-(load "/path/to/real/init.el")
+(setq user-emacs-directory (file-name-directory load-file-name)
+      package-user-dir (expand-file-name "elpa" user-emacs-directory)
+      package-alist nil                ; read it again, from there
+      native-comp-jit-compilation nil)
+(load (expand-file-name "early-init" user-emacs-directory) t)
+(when package-enable-at-startup (package-activate-all))
+(load (expand-file-name "init" user-emacs-directory))
 EOF
-uvx elate start --name real --init-file init.el
+uvx elate start --name real --init-file "$dir/elate.el"
 ```
-`--eval` is too late for this: it runs after the init file.
+- Writes through the other links still reach the real directory. Replace
+  every file and directory that the config writes to (`custom.el`, `recentf`,
+  `eln-cache`, …) the way `var` is replaced here.
+- Remove the directory with `rm -r`; that deletes the links, not their targets.
+- `early-init.el` runs late here, as part of the init file, so settings that
+  Emacs reads before that (such as the size of the first frame) differ.
+- `--eval` is too late for the lookups: it runs after the init file.
 
 ### A start that fails
 
@@ -97,8 +112,9 @@ uvx elate stop NAME       # stop every session you started
 (reported under `killed`); `elate ps NAME` lists that tree — a process it
 does not list is not the session's, even if `pgrep` matches its name. A
 crashed TTY Emacs keeps a dead pane for post-mortem `screenshot`. A stopped session's
-sandbox dir — and its `stopped` entry in `elate list` (which shows each
-one's idle age) — stays behind on purpose (transcripts outlive the Emacs).
+sandbox dir stays behind on purpose (transcripts outlive the Emacs). `elate
+list` only counts these sessions; `elate list --status all` shows them with
+their idle age.
 Stopped sandboxes are inert; when the transcripts are no longer needed,
 `elate purge NAME…` (or `elate purge --all`; `prune` is the same command)
 deletes them — purge never touches a running session; `elate stop NAME

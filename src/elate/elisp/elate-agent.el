@@ -399,9 +399,27 @@ Errors when NAME is given but no such buffer exists."
       (or (get-buffer name) (error "elate: no buffer named %S" name))
     (elate--current-buffer)))
 
+(defun elate--selected-candidate ()
+  "The candidate selected in vertico or in *Completions*, or nil."
+  (ignore-errors
+    (let* ((win (get-buffer-window "*Completions*" 0))
+           (buf (and win (window-buffer win)))
+           (candidate
+            (cond ((local-variable-p 'vertico--index)
+                   (and (>= (symbol-value 'vertico--index) 0)
+                        (funcall (intern "vertico--candidate"))))
+                  ((and buf (eq (buffer-local-value
+                                 'completion-reference-buffer buf)
+                                (current-buffer)))
+                   (get-text-property (window-point win)
+                                      'completion--string buf)))))
+      (and (stringp candidate) (substring-no-properties candidate)))))
+
 (defun elate--minibuffer-completions ()
   "Completion candidates plist for the current minibuffer, or nil.
-Capped at 50 candidates; :truncated says whether more exist.  Never
+Capped at 50 candidates, in the order of the completion table, which is
+not the order a completion UI shows; :truncated says whether more exist.
+:selected is the selected one, if any, as the UI would insert it.  Never
 signals: a broken completion table must not take `state' down."
   (condition-case nil
       (when minibuffer-completion-table
@@ -411,6 +429,7 @@ signals: a broken completion table must not take `state' down."
                        minibuffer-completion-table
                        minibuffer-completion-predicate
                        (length contents)))
+               (selected (elate--selected-candidate))
                (out nil)
                (n 0))
           ;; COMPS is an improper list (the last cdr is the base size).
@@ -418,8 +437,9 @@ signals: a broken completion table must not take `state' down."
             (push (substring-no-properties (car comps)) out)
             (setq comps (cdr comps)
                   n (1+ n)))
-          (list :candidates (vconcat (nreverse out))
-                :truncated (elate--jbool (consp comps)))))
+          (append (and selected (list :selected selected))
+                  (list :candidates (vconcat (nreverse out))
+                        :truncated (elate--jbool (consp comps))))))
     (error nil)))
 
 (defun elate--minibuffer-info ()
@@ -531,18 +551,142 @@ budget, N windows x 32 KiB of truncated long lines would push a single
 snapshot toward the controller's RPC timeout (measured: 5 windows =
 160 KB = 3.8 s).")
 
+(defun elate--shown-as (display text)
+  "What Emacs shows for TEXT with DISPLAY as its `display' property.
+TEXT itself, unless DISPLAY replaces it."
+  (cond ((stringp display) (substring-no-properties display))
+        ((memq (car-safe display) '(left-fringe right-fringe)) "")
+        ((eq (car-safe (car-safe display)) 'margin) "")
+        (t text)))
+
+(defun elate--string-shown (string)
+  "STRING as Emacs displays it, without properties."
+  (let ((pos 0) (out nil))
+    (while (< pos (length string))
+      (let* ((display (get-text-property pos 'display string))
+             (hidden (invisible-p (get-text-property pos 'invisible string)))
+             (next (min (next-single-char-property-change pos 'display string)
+                        (next-single-char-property-change pos 'invisible
+                                                          string))))
+        (unless hidden
+          (push (elate--shown-as display
+                                 (substring-no-properties string pos next))
+                out))
+        (setq pos next)))
+    (apply #'concat (nreverse out))))
+
+(defun elate--overlay-strings (pos win)
+  "The overlay strings WIN displays at POS, as one string.
+In the order of redisplay (`load_overlay_strings' in xdisp.c): first the
+after-strings, the highest priority leading, then the before-strings, the
+highest priority last.  An overlay that hides its text shows both strings
+where it ends."
+  (let ((befores nil) (afters nil))
+    (dolist (ov (overlays-in (max (point-min) (1- pos))
+                             (min (point-max) (1+ pos))))
+      (let* ((only (overlay-get ov 'window))
+             (priority (overlay-get ov 'priority))
+             (priority (if (integerp priority) priority 0))
+             (both (invisible-p (overlay-get ov 'invisible)))
+             (start (= (overlay-start ov) pos))
+             (end (= (overlay-end ov) pos))
+             (before (and (or start (and end both))
+                          (overlay-get ov 'before-string)))
+             (after (and (or end (and start both))
+                         (overlay-get ov 'after-string))))
+        (unless (and (windowp only) (not (eq only win)))
+          (cond ((stringp before)
+                 (push (cons priority
+                             (concat (elate--string-shown before)
+                                     (and (stringp after)
+                                          (elate--string-shown after))))
+                       befores))
+                ((stringp after)
+                 (push (cons priority (elate--string-shown after))
+                       afters))))))
+    (mapconcat #'cdr
+               (append (sort afters (lambda (a b) (> (car a) (car b))))
+                       (sort befores (lambda (a b) (< (car a) (car b)))))
+               "")))
+
+(defun elate--displayed-text (win beg end)
+  "The text WIN displays between BEG and END of its (current) buffer.
+Includes overlay strings and `display' strings, leaves out invisible
+text (\"...\" for an ellipsis), and stops soon after
+`elate--max-window-text' characters."
+  (let* ((pos beg) (size 0) (out nil)
+         (add (lambda (text)
+                (push text out)
+                (setq size (+ size (length text)))))
+         ;; Where each text property changes next.  Searching again at every
+         ;; overlay would take time quadratic in the size of the text.
+         (changes (list (cons 'display beg) (cons 'invisible beg)))
+         (next-change
+          (lambda (from)
+            (let ((next (min (next-overlay-change from) end)))
+              (dolist (change changes next)
+                (when (<= (cdr change) from)
+                  (setcdr change (next-single-property-change
+                                  from (car change) nil end)))
+                (setq next (min next (cdr change))))))))
+    (while (and (< pos end) (<= size elate--max-window-text))
+      (pcase-let* ((`(,invisible . ,hider)
+                    (get-char-property-and-overlay pos 'invisible win))
+                   (`(,display . ,replacer)
+                    (get-char-property-and-overlay pos 'display win))
+                   (replacement (elate--shown-as display nil))
+                   (hidden (and (not replacement) (invisible-p invisible)))
+                   (next (funcall next-change pos)))
+        ;; Where an overlay hides the text, the strings come after it.
+        (unless (and hidden hider)
+          (funcall add (elate--overlay-strings pos win)))
+        (cond
+         (hidden
+          (let (more)
+            (while (and (< next end)
+                        (setq more (invisible-p (get-char-property
+                                                 next 'invisible win))))
+              (unless (eq more t) (setq hidden more)) ; an ellipsis
+              (setq next (funcall next-change next))))
+          (unless (eq hidden t) (funcall add "...")))
+         (replacement
+          (while (and (< next end)
+                      (eq display (get-char-property next 'display win)))
+            (setq next (funcall next-change next)))
+          (when replacer
+            (setq next (max next (min end (overlay-end replacer)))))
+          (funcall add replacement))
+         (t (funcall add (buffer-substring-no-properties pos next))))
+        (setq pos next)))
+    ;; Strings at a window's end belong to the line below it.
+    (when (and (= pos end) (= end (point-max)))
+      (funcall add (elate--overlay-strings end win)))
+    (apply #'concat (nreverse out))))
+
+(defun elate--cut-text (text)
+  "TEXT cut to `elate--max-window-text' characters, with a marker."
+  (if (> (length text) elate--max-window-text)
+      (concat (substring text 0 elate--max-window-text) "...[truncated]")
+    text))
+
+(defun elate--window-text (win)
+  "The text WIN displays, as (START END TEXT).
+TEXT can be longer than `elate--max-window-text'."
+  (with-current-buffer (window-buffer win)
+    ;; Clamp to buffer bounds: window-start can be stale (no redisplay yet
+    ;; after the buffer shrank).
+    (let* ((start (min (max (window-start win) (point-min)) (point-max)))
+           (end (min (max (or (window-end win t) start) start) (point-max))))
+      (list start end (elate--displayed-text win start end)))))
+
 (defun elate--window-info (win)
   "Plist describing window WIN: buffer, geometry, point, mode line, visible text."
   (let ((buf (window-buffer win)))
     (with-current-buffer buf
       (save-excursion
-        (let* ((wp (window-point win))
-               ;; Clamp to buffer bounds: window-start can be stale (no
-               ;; redisplay yet after the buffer shrank).
-               (start (min (max (window-start win) (point-min)) (point-max)))
-               (end (min (max (or (window-end win t) start) start) (point-max)))
-               (text (buffer-substring-no-properties start end))
-               (truncated (> (length text) elate--max-window-text)))
+        (pcase-let* ((wp (window-point win))
+                     (`(,start ,end ,text) (elate--window-text win))
+                     (truncated (> (length text) elate--max-window-text)))
           (goto-char wp)
           (list :buffer (buffer-name)
                 :selected (elate--jbool (eq win (selected-window)))
@@ -558,6 +702,37 @@ snapshot toward the controller's RPC timeout (measured: 5 windows =
                           (substring text 0 elate--max-window-text)
                         text)
                 :text-truncated (elate--jbool truncated)))))))
+
+(defun elate--rpc-screen ()
+  "The text of the windows on the screen, the selected window last.
+These are the windows of the selected frame, or the top-level frame it
+belongs to, with its visible child frames; the minibuffer window too
+while it is active."
+  (let* ((top (selected-frame))
+         (frames nil)
+         (windows nil))
+    (while (frame-parent top) (setq top (frame-parent top)))
+    (dolist (frame (frame-list))
+      (when (and (not (eq frame top)) (eq (frame-visible-p frame) t)
+                 (frame-ancestor-p top frame))
+        (push frame frames)))
+    (dolist (frame (cons top frames))
+      (dolist (win (window-list frame nil (frame-first-window frame)))
+        (push win windows)))
+    (setq windows (nreverse windows))
+    (when (memq (selected-window) windows)
+      (setq windows (append (delq (selected-window) windows)
+                            (list (selected-window)))))
+    (let ((elate--max-window-text
+           (max 4096 (min elate--max-window-text
+                          (/ elate--state-text-budget (length windows))))))
+      (list :windows
+            (vconcat
+             (mapcar (lambda (win)
+                       (list :buffer (buffer-name (window-buffer win))
+                             :text (elate--cut-text
+                                    (nth 2 (elate--window-text win)))))
+                     windows))))))
 
 (defun elate--layout-node (node)
   "Recursively render NODE of `window-tree' as a plist.
@@ -1072,9 +1247,37 @@ unchanged."
                keys)
       (signal (car err) (cdr err)))))
 
+(defun elate--run-keys (vec)
+  "Run the key vector VEC with `execute-kbd-macro'.
+At the end of a macro Emacs answers a prompt that is still open, as if
+the user had pressed RET.  Cancel a prompt that VEC opened instead, and
+signal an error."
+  (let* ((depth (minibuffer-depth))
+         (prompt nil)
+         (exit (lambda ()
+                 ;; The command loop clears `real-this-command' before it
+                 ;; reads a key, so no command has left the minibuffer.
+                 (when (and (null real-this-command)
+                            (null prompt)
+                            (eq executing-kbd-macro vec)
+                            (> (minibuffer-depth) depth))
+                   (setq prompt (or (minibuffer-prompt) ""))
+                   (throw 'elate--keys-ended nil)))))
+    (add-hook 'minibuffer-exit-hook exit 100)
+    (catch 'elate--keys-ended
+      (unwind-protect
+          (execute-kbd-macro vec)
+        (remove-hook 'minibuffer-exit-hook exit)))
+    (when prompt
+      (error (concat "elate: the input ended at the prompt %S, which was "
+                     "cancelled. Send the answer too (at least RET), or use "
+                     "events delivery (CLI: --events) to leave the prompt "
+                     "open")
+             (substring-no-properties prompt)))))
+
 (defun elate--rpc-keys (keys &optional method)
   "Deliver KEYS (an Emacs kbd string) semantically.
-METHOD is \"macro\" (default; `execute-kbd-macro', synchronous) or
+METHOD is \"macro\" (default; `elate--run-keys', synchronous) or
 \"events\" (append to `unread-command-events'; asynchronous, processed
 when control returns to the command loop -- use this for sequences that
 leave a prompt open, or that may ring the bell: events delivery is not a
@@ -1097,7 +1300,7 @@ sequence (no single binding)."
        (list :delivered "events" :keys keys :command command))
       ("macro"
        (condition-case err
-           (progn (execute-kbd-macro vec)
+           (progn (elate--run-keys vec)
                   (list :delivered "macro" :keys keys :command command))
          (error (elate--macro-abort-report err keys))))
       (other (error "elate: unknown key delivery method %S" other)))))
@@ -1599,7 +1802,7 @@ notches."
 Payload: {action, button, direction, count, steps, delivery,
 target: {buffer, pos, line, col, part, x, y, dx, dy}, to: (same keys)}.
 Delivery \"macro\" (default) dispatches synchronously via
-`execute-kbd-macro'; \"events\" queues on `unread-command-events' (use
+`elate--run-keys'; \"events\" queues on `unread-command-events' (use
 when the triggered command itself reads input)."
   (let* ((payload (json-parse-string (elate--decode-string payload-b64)
                                      :object-type 'alist
@@ -1627,7 +1830,7 @@ when the triggered command itself reads input)."
              (nconc unread-command-events (copy-sequence events))))
       ("macro"
        (condition-case err
-           (execute-kbd-macro (vconcat events))
+           (elate--run-keys (vconcat events))
          (user-error
           ;; `undefined' (an unbound key) dings, and a ding aborts the
           ;; macro with this generic message; say where the click went.
@@ -3747,30 +3950,48 @@ silent truncation."
   "Cap on the captured text of a single popup.")
 
 (defun elate--popup-window-text (win)
-  "Full buffer text shown by popup window WIN, clipped."
+  "The text of popup window WIN's whole buffer as displayed, clipped."
   (with-current-buffer (window-buffer win)
-    (elate--clip-string
-     (buffer-substring-no-properties (point-min) (point-max))
-     elate--max-popup-text)))
+    (let ((elate--max-window-text elate--max-popup-text))
+      (elate--cut-text
+       (elate--displayed-text win (point-min) (point-max))))))
+
+(defun elate--child-frame-info (frame)
+  "Plist with the place and size of child frame FRAME.
+:position is relative to the :parent frame, and :size the outer width
+and height; both in pixels, on a TTY in character cells."
+  (pcase-let ((`(,left . ,top) (frame-position frame))
+              (`(,x0 ,y0 ,x1 ,y1) (frame-edges frame 'outer-edges)))
+    (list :parent (elate--jnull
+                   (frame-parameter (frame-parent frame) 'name))
+          :units (if (display-graphic-p frame) "pixels" "chars")
+          :position (vector left top)
+          :size (vector (- x1 x0) (- y1 y0))
+          :cols (frame-width frame)
+          :lines (frame-height frame))))
 
 (defvar elate--native-menu)        ; defined with the menu interception below
 
 (defun elate--popups (with-text)
-  "Currently visible popups as a list of {:kind :buffer :text} plists.
+  "Currently visible popups as a list of {:kind :buffer :text :frame} plists.
 Detects an intercepted native menu or dialog, which-key (Emacs 30+),
 transient (Emacs 31), hydra's lv
 window, corfu's child frame, company's pseudo tooltip,
 completion-preview's overlay, and any other visible child frame
 \(posframe & friends).  Mechanisms that are not installed simply do
-not match; every probe is error-shielded.  Text capture is skipped
+not match; every probe is error-shielded.  :frame is there for child
+frames, see `elate--child-frame-info'.  Text and geometry are skipped
 when WITH-TEXT is nil (the cheap \"are there popups?\" probe used by
 `state')."
   (let ((found nil))
     (with-current-buffer (elate--current-buffer)
-      (let ((add (lambda (kind buffer text)
+      (let ((add (lambda (kind buffer text &optional frame)
                    (push (append (list :kind kind)
                                  (and buffer (list :buffer buffer))
-                                 (and with-text (list :text (or text ""))))
+                                 (and with-text (list :text (or text "")))
+                                 (and with-text frame
+                                      (list :frame
+                                            (elate--child-frame-info frame))))
                          found))))
         ;; an intercepted native menu or dialog (see `elate menu')
         (when elate--native-menu
@@ -3812,7 +4033,8 @@ when WITH-TEXT is nil (the cheap \"are there popups?\" probe used by
               (funcall add "corfu" nil
                        (and with-text
                             (elate--popup-window-text
-                             (frame-root-window frame)))))))
+                             (frame-root-window frame)))
+                       frame))))
         ;; company's pseudo tooltip (an overlay in the current buffer)
         (ignore-errors
           (let ((ov (bound-and-true-p company-pseudo-tooltip-overlay)))
@@ -3847,7 +4069,8 @@ when WITH-TEXT is nil (the cheap \"are there popups?\" probe used by
                 (funcall add "childframe"
                          (buffer-name (window-buffer win))
                          (and with-text
-                              (elate--popup-window-text win)))))))))
+                              (elate--popup-window-text win))
+                         frame)))))))
     (nreverse found)))
 
 (defun elate--rpc-popups ()

@@ -136,7 +136,7 @@ list known sessions
 
 - `[name]` -- only this session (or use -s NAME)
 - `--names` -- print just the names, one per line (also when piped; with --json: {"names": [...]})
-- `--status {running,stopped,all}` (default: all) -- filter by liveness: running, stopped (stopped/dead/corrupt), or all (default)
+- `--status {running,stopped,all}` -- running, stopped (stopped/dead/corrupt), or all; by default cleanly stopped sessions are only counted, unless you give a name or --older-than
 - `--owner NAME` -- only sessions started with --owner NAME
 - `--mine` -- same as --owner with this agent's default owner tag ($ELATE_OWNER, else the Claude Code session)
 - `--older-than DUR` -- only show sessions inert at least this long (e.g. 30s, 15m, 2h, 1d; bare number = seconds) -- running sessions are excluded; pairs with `purge --stopped-older-than`
@@ -196,7 +196,7 @@ Print one on-disk path of the session, the scratch directory by default: a per-s
 
 send keys (Emacs kbd notation)
 
-Send a key sequence. Semantic keys run through the command loop and obey the focused buffer's keymaps, so a buffer that intercepts keys (a terminal emulator in char mode, special-mode buffers) can swallow one and your intended command never runs. The result's `command` field is what the sequence resolves to in the focused buffer (null for an unbound key or a multi-command sequence); `eval` a command directly to run it regardless of bindings.
+Send a key sequence. Semantic keys run through the command loop and obey the focused buffer's keymaps, so a buffer that intercepts keys (a terminal emulator in char mode, special-mode buffers) can swallow one and your intended command never runs. The result's `command` field is what the sequence resolves to in the focused buffer (null for an unbound key or a multi-command sequence); `eval` a command directly to run it regardless of bindings. A sequence that ends at a prompt it opened fails and cancels the prompt: send the answer too, or use --events.
 
 - `keys` -- key sequence in Emacs kbd notation, e.g. 'C-x C-f' or 'M-x foo RET'
 - `--semantic` -- deliver via execute-kbd-macro (default)
@@ -387,7 +387,7 @@ faces, text properties, and overlays at a buffer position
 
 ## elate popups
 
-capture visible popups as text (which-key, transient, hydra, completion previews, child frames)
+capture visible popups as text (which-key, transient, hydra, completion previews, child frames with their place and size)
 
 (no arguments)
 
@@ -407,7 +407,7 @@ current echo area / minibuffer line
 
 one-call scene snapshot (layout, prompt, point, modes, messages tail)
 
-Full-snapshot shape: current-buffer facts (buffer, file, point, line, column, major-mode, minor-modes, region, narrowed, modified), echo, minibuffer (prompt/input/completions or null), input-pending, last-command, idle (secs or null), recursion-depth + in-debugger (non-zero/true = a recursive edit or the Lisp debugger is eating input -- see `debug`), popups, windows-appeared (buffers newly shown in a window since the previous state call on this session -- internal snapshots such as error reports and wait polling do not count -- a *Warnings* split from a stray warning, a popup, a *Backtrace*), alerts (visible *Warnings*/*Backtrace* windows, always listed while they are up), messages-tail, and 'windows': the window-tree as nested objects, NOT a flat list -- an inner node is {split: 'vertical'|'horizontal', children: [...]}, a leaf is one window {buffer, selected, width, height, line, column, start-line, end-line, mode-line, text, ...}; recurse until nodes have no 'children'. Sizes are character cells; for pixel geometry and X11 window ids see `window-info`.
+Full-snapshot shape: current-buffer facts (buffer, file, point, line, column, major-mode, minor-modes, region, narrowed, modified), echo, minibuffer (prompt/input/completions, with the selected candidate, or null), input-pending, last-command, idle (secs or null), recursion-depth + in-debugger (non-zero/true = a recursive edit or the Lisp debugger is eating input -- see `debug`), popups, windows-appeared (buffers newly shown in a window since the previous state call on this session -- internal snapshots such as error reports and wait polling do not count -- a *Warnings* split from a stray warning, a popup, a *Backtrace*), alerts (visible *Warnings*/*Backtrace* windows, always listed while they are up), messages-tail, and 'windows': the window-tree as nested objects, NOT a flat list -- an inner node is {split: 'vertical'|'horizontal', children: [...]}, a leaf is one window {buffer, selected, width, height, line, column, start-line, end-line, mode-line, text, ...}; recurse until nodes have no 'children'. Sizes are character cells; for pixel geometry and X11 window ids see `window-info`.
 
 - `--since TOKEN` -- return only what changed since the TOKEN from a prior state call (new/killed/modified buffers, point/selection movement, new *Messages* lines, minibuffer change) -- much cheaper than a full snapshot, and 'changed':false means your last action did nothing observable. Every state result carries a fresh 'token'; an unknown/stale one degrades to a full snapshot.
 
@@ -479,7 +479,7 @@ serve all of the above as MCP tools over stdio (for AI harnesses)
 
 capture the screen: text for tty sessions, PNG for gui sessions
 
-- `-o, --output FILE` -- output file (tty default: stdout; gui default: ./elate-<session>-<time>.png)
+- `-o, --output FILE` -- output file (tty default: stdout; gui default: screenshot-<time>.png in the session's log directory, which `purge` deletes)
 - `--ansi` -- tty only: include ANSI color escapes
 - `--region X,Y,W,H` -- gui only: crop to this rectangle in frame pixels (logical pixels from the frame's top-left, the space window-pixel-edges uses); needs elate[image]
 - `--window BUFFER` -- gui only: crop to the body of the window showing BUFFER (default: the selected window); needs elate[image]
@@ -489,7 +489,7 @@ capture the screen: text for tty sessions, PNG for gui sessions
 
 ## elate screen
 
-- `-o, --output FILE` -- output file (tty default: stdout; gui default: ./elate-<session>-<time>.png)
+- `-o, --output FILE` -- output file (tty default: stdout; gui default: screenshot-<time>.png in the session's log directory, which `purge` deletes)
 - `--ansi` -- tty only: include ANSI color escapes
 - `--region X,Y,W,H` -- gui only: crop to this rectangle in frame pixels (logical pixels from the frame's top-left, the space window-pixel-edges uses); needs elate[image]
 - `--window BUFFER` -- gui only: crop to the body of the window showing BUFFER (default: the selected window); needs elate[image]

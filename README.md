@@ -365,15 +365,16 @@ elate -s demo faces-at 3:14 --buffer my-buf
 ## Popup capture
 
 ```sh
-elate -s demo popups          # {kind, buffer?, text} per visible popup
+elate -s demo popups          # {kind, buffer?, text, frame?} per visible popup
 ```
 
 Detects and captures as text: which-key (Emacs 30+), transient (Emacs 31),
 hydra's lv hint window, corfu's child frame, company's pseudo tooltip,
 completion-preview, and any other visible child frame (posframe & friends).
-Mechanisms not installed in the sandbox simply never match. `state` lists
-the active popup kinds in its `popups` field, so you know when a capture
-is worthwhile.
+The text includes overlay strings, and `frame` has a child frame's parent,
+position and size. Mechanisms not installed in the sandbox simply never
+match. `state` lists the active popup kinds in its `popups` field, so you
+know when a capture is worthwhile.
 
 ## GUI sessions
 
@@ -383,7 +384,7 @@ terminal one — same sandbox, same semantic channel, real GUI rendering:
 ```sh
 elate start --name win --ui gui --size 100x35 --load ./my-pkg.el
 
-# PNG screenshot of the Emacs window (default file: ./elate-win-<time>.png)
+# PNG screenshot of the Emacs window (default: in the session's log directory)
 elate -s win screenshot -o shot.png
 elate --json -s win screenshot          # returns path + pixel dimensions
 # An effect too short for that: pictures at these ms after the form starts
@@ -1204,7 +1205,7 @@ responses embed a compact state snapshot so the model sees why):
 | tool | purpose |
 |---|---|
 | `elate_start` / `elate_stop` / `elate_list` / `elate_info` / `elate_path` / `elate_purge` | session lifecycle (`ui`: `tty` or `gui`; `headless` for Xvfb on Linux; `config` includes `clean-install`; `elate_start` also `eval_files`/`profiles`/`home_seed`/`owner`/`ttl`; `elate_path` returns the per-session private scratch dir; `elate_purge` deletes stopped/dead sandboxes, `stopped_older_than` GCs only stale ones, `owner` selects one agent's) |
-| `elate_keys` | kbd-notation keys; `delivery`: `semantic` (through the command loop — obeys keymaps; a bell aborts and names the culprit), `events` (holds prompts open; bell-tolerant), or `raw` (TTY only; works even when Emacs is wedged); `then` (also of `elate_type` and `elate_mouse`: `state`, `screen`, `buffer[=NAME]`) waits until Emacs has handled the input and returns what it shows |
+| `elate_keys` | kbd-notation keys; `delivery`: `semantic` (through the command loop — obeys keymaps; a bell aborts and names the culprit; ending at an open prompt fails and cancels the prompt), `events` (holds prompts open; bell-tolerant), or `raw` (TTY only; works even when Emacs is wedged); `then` (also of `elate_type` and `elate_mouse`: `state`, `screen`, `buffer[=NAME]`) waits until Emacs has handled the input and returns what it shows |
 | `elate_type` | literal text: raw terminal bytes (TTY) or queued events (GUI) |
 | `elate_send_process` | send raw input to a buffer's subprocess (comint/REPL/shell/terminal): `char` (e.g. `C-c` → ^C/SIGINT), `text`, or `file` — drives the *process*, not Emacs; a buffer with several live processes is an error naming them (pick one with `process`), and the result echoes the target's name + command line |
 | `elate_mouse` | semantic mouse for both UIs: click/double/drag/wheel at a buffer position, line/column, pixel offset, or any window part (mode/header/tab line, fringes, margins, off-window); `steps` emits real mouse-movement events during a drag, `to_buffer`/`to_part` end it elsewhere; fires real bindings (buttons, follow-link, mode-line maps, drag maps, mwheel); results carry the resolved posn |
@@ -1216,7 +1217,7 @@ responses embed a compact state snapshot so the model sees why):
 | `elate_profile` | native profiler: one-shot `run` (start → eval → stop → report) or manual `start`/`stop`/`report`; structured top-function list + depth-limited calltree (cpu samples / mem bytes); `native` (macOS): inclusive time per C function on the main thread |
 | `elate_cpu` | CPU time of Emacs and its child processes over the next seconds, with the session left alone |
 | `elate_bench` | `benchmark-run-compiled` wrapper: elapsed/mean, GC runs + GC time, `memory-use-counts` allocation deltas; interpreted fallback when the form won't compile |
-| `elate_state` | one-call scene snapshot: window layout tree with visible text and mode lines, buffer/modes/point/region, minibuffer prompt + input + completion candidates, echo area, visible popup kinds, *Messages* tail |
+| `elate_state` | one-call scene snapshot: window layout tree with visible text and mode lines, buffer/modes/point/region, minibuffer prompt + input + completion candidates (with the selected one), echo area, visible popup kinds, *Messages* tail |
 | `elate_lines` | per-screen-line display geometry of a window: buffer start/end per row, y, height, partial rows, vscroll, text-area edges (cells on a TTY) |
 | `elate_screenshot` | TTY: rendered screen as text (optionally ANSI-colored). GUI: PNG of the Emacs window, returned as MCP image content plus a JSON block with path + dimensions; `at`/`after` take several at given times |
 | `elate_redraw_check` | stale display: compares the GUI frame with a full redraw of it; bounding box, whether window starts moved, pictures |

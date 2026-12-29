@@ -5,7 +5,7 @@
 # skill files change (tests/skill_content_version.txt pins this); `elate
 # start` compares it against installed copies to nudge about staleness.
 name: elate
-version: 0.18.0
+version: 0.19.0
 description: Spawns sandboxed Emacs sessions (terminal or GUI) and drives them
   with keys, mouse, and elisp to test Emacs Lisp interactively - run ERT tests
   in a live session, inspect faces/overlays/popups structurally, lint, profile,
@@ -111,8 +111,9 @@ Never sleep-and-poll. Never assume an effect happened — observe it.
 
 - Semantic `keys` run as a keyboard macro **through the command loop**:
   they obey the active keymaps (evil *normal* state turns `type "abc"`
-  into commands), exit an open minibuffer prompt with empty input, and a
-  command that **rings the bell aborts the rest** (the error names it;
+  into commands). A sequence that **ends at a prompt it opened fails** and
+  cancels the prompt; send the answer too or use `--events`. A command
+  that **rings the bell aborts the rest** (the error names it;
   `--no-abort-on-bell` delivers past it). Code that reads keys itself
   (`read-key`) needs `--events`.
 - A buffer that intercepts keys (a terminal emulator in char mode, many

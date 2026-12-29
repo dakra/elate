@@ -1955,8 +1955,7 @@ def _screenshot_step(sess: S.Session, step: dict[str, Any],
         if out:
             path = Path(_resolve(out, base))
         else:
-            stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
-            path = sess.dir / "log" / f"screenshot-{stamp}.png"
+            path = sess.new_screenshot_path()
         window = step.get("window")
         result = image.gui_screenshot(
             sess, path,

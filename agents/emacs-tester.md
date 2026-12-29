@@ -38,7 +38,8 @@ Non-negotiable working rules (the mistakes that cost the most):
   held), then read state. Never sleep-and-poll; never assume an effect
   happened without observing it. When confused, run `state` first.
 - Key delivery: semantic `keys 'M-x foo RET'` by default; a sequence
-  that opens a minibuffer prompt and leaves it open needs `--events`;
+  that opens a minibuffer prompt and leaves it open needs `--events`
+  (without it the call fails and the prompt is cancelled);
   unwedging a stuck Emacs needs `interrupt`.
 - Eval forms run in the selected window's buffer; target another with
   `--buffer NAME` or `(with-current-buffer …)`.

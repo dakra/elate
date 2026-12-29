@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any
 
 from .errors import ElateError
-from .paths import scenario_el_path
+from .paths import emacs_binary, scenario_el_path
 
 SUFFIX = ".eld"
 FORM_KEYS = frozenset({"eval", "pred"})
@@ -60,7 +60,7 @@ def _reader() -> str:
     if not emacs:
         raise ElateError(".eld scenarios are read and written with Emacs: "
                          "no emacs on PATH (pass --emacs PATH)")
-    return str(Path(emacs).expanduser())
+    return emacs_binary(emacs)
 
 
 def _batch(fn: str, src: Path, out: Path, name: str) -> Any:

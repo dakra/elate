@@ -136,6 +136,17 @@ uvx elate -s s popups                        # transient/which-key/corfu/childfr
   (compare a typed cell against the dimmed suggestion beside it). Over MCP it
   is `elate_faces_at` (`pos` / `run`).
 - `state`'s `popups` field tells you when a `popups` capture is worthwhile.
+- `popups` gives child frames (corfu, posframe, …) a `frame`: `parent`,
+  `position` in the parent and outer `size` in `units` (pixels; characters on
+  a TTY), `cols` and `lines`. A hidden child frame is not listed.
+- The text in `popups`, in `state`'s windows and in a GUI `--then screen` is
+  what Emacs displays: with overlay strings (vertico's candidates) and
+  `display` strings, without invisible text. `buffer` returns the buffer's own
+  text.
+- `state`'s `minibuffer.completions.selected` is the selected candidate in
+  vertico (for a file, the whole path) or `*Completions*`; it is missing if
+  none is selected. `candidates` are in the completion table's order, not in
+  the order on the screen.
 - `state`'s `windows-appeared` names buffers newly shown in a window since
   the previous `state` call on this session (a `*Warnings*` split from a
   stray warning, a `*Backtrace*`, a popup; a split from a `--load` file at

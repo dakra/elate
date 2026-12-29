@@ -53,3 +53,11 @@ def _bundled_or_repo(rel: str) -> Path:
 def skill_dir() -> Path:
     """Directory of the bundled elate Agent Skill (SKILL.md + companions)."""
     return _bundled_or_repo("skills/elate")
+
+
+def emacs_binary(emacs: str) -> str:
+    """The Emacs named EMACS, or the binary inside it if it is a macOS app."""
+    path = Path(emacs).expanduser()
+    if path.suffix == ".app" and path.is_dir():
+        path = path / "Contents/MacOS/Emacs"
+    return str(path)

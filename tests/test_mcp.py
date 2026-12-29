@@ -1157,6 +1157,9 @@ def test_stop_session(elate_home: str, mcp_session: dict[str, Any]) -> None:
     out = one_call(elate_home, "elate_stop", {"session": NAME})
     assert out["ok"] is True and out["stopped"] is True
     listed = one_call(elate_home, "elate_list", {})
+    assert NAME not in [s["name"] for s in listed["sessions"]]
+    assert listed["stopped"] >= 1
+    listed = one_call(elate_home, "elate_list", {"status": "all"})
     entry = {s["name"]: s for s in listed["sessions"]}[NAME]
     assert entry["status"] == "stopped"
 

@@ -28,6 +28,7 @@ from pathlib import Path
 
 from . import paths
 from .errors import UsageError
+from .session import find_emacsclient
 
 MCP_COMMAND = ["uvx", "elate", "mcp"]
 
@@ -499,12 +500,10 @@ def _preflight_notices() -> list[str]:
         notices.append(
             "no emacs found on PATH — sessions need one "
             "(or pass `elate start --emacs PATH`)")
-    else:
-        sibling = Path(emacs).parent / "emacsclient"
-        if not sibling.is_file() and shutil.which("emacsclient") is None:
-            notices.append(
-                "no emacsclient found next to emacs or on PATH — "
-                "elate's semantic channel needs it")
+    elif find_emacsclient(emacs) is None:
+        notices.append(
+            "no emacsclient found next to emacs or on PATH — "
+            "elate's semantic channel needs it")
     if shutil.which("tmux") is None:
         notices.append(
             "tmux not found on PATH — TTY sessions need tmux "

@@ -21,10 +21,10 @@ covers them; README has the human-oriented tour.
   `keys`/`type`/`mouse … --then state|screen|buffer[=NAME]` does all three
   in one call.
 - Semantic `keys` run as a macro through the command loop: they obey the
-  active keymaps, close an open prompt (use `--events` to leave it open),
-  and a bell aborts the rest. Check the result's `command` field when a
-  key seems swallowed. A stuck Emacs: `interrupt`; one in the Lisp
-  debugger: `debug show` / `debug abort`.
+  active keymaps, fail if they end at a prompt they opened (use `--events`
+  to leave it open), and a bell aborts the rest. Check the result's
+  `command` field when a key seems swallowed. A stuck Emacs: `interrupt`;
+  one in the Lisp debugger: `debug show` / `debug abort`.
 - Eval runs in the selected window's buffer (`--buffer NAME` for
   another); `eval --file` for quote-heavy forms; `--json-result`/`--raw`
   for structured values. Output is JSON when piped; exit codes 0 ok, 1
